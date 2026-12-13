@@ -3,376 +3,190 @@ import { routerAlgorithmVersion } from "./pipeline.ts";
 
 const tokenVersion = "router-continuation/2.0" as const;
 const algorithm = "HS256" as const;
-const defaultTtlMs = 15 * 60 * 1000;
-const maxTokenBytes = 4096;
-const maxQuestions = 8;
-const maxStringLength = 256;
-
+const defaultTtlMs = 15 * 60 * 1000, maxTokenBytes = 4096, maxQuestions = 8, maxStringLength = 256;
 const processSecret = randomBytes(32);
+const HEADER = { alg: algorithm, typ: "SRCT", version: 1 };
+const CLAIM_STRING_KEYS = [
+  "fingerprintDigest", "registryDigest", "configDigest", "routingDate", "targetAgent",
+  "projectIdentity", "signalDigest", "vocabularyDigest", "semanticHintsDigest",
+  "promptDigest", "routingDigest", "questionDigest",
+] as const;
+const ALLOWED_CLAIMS = new Set<string>(["version", "issuedAt", "expiresAt", "strict", "capabilities", "routerAlgorithmVersion", ...CLAIM_STRING_KEYS]);
 
-export type RouterClarificationQuestion = {
-  id: string;
-  text: string;
-  options: Array<{ value: string; label: string }>;
-};
-
-export type ContinuationAnswer = {
-  questionId: string;
-  value: string;
-};
-
+export type RouterClarificationQuestion = { id: string; text: string; options: Array<{ value: string; label: string }> };
+export type ContinuationAnswer = { questionId: string; value: string };
 export type ContinuationBinding = {
-  fingerprintDigest: string;
-  registryDigest: string;
-  configDigest: string;
-  routingDate: string;
-  targetAgent: string;
-  strict: boolean;
-  capabilities: readonly string[];
-  promptProjection: unknown;
-  routingProjection: unknown;
-  projectIdentity: string;
-  routerAlgorithmVersion: typeof routerAlgorithmVersion;
-  signalDigest: string;
-  vocabularyDigest: string;
-  semanticHintsDigest: string;
+  fingerprintDigest: string; registryDigest: string; configDigest: string; routingDate: string;
+  targetAgent: string; strict: boolean; capabilities: readonly string[];
+  promptProjection: unknown; routingProjection: unknown; projectIdentity: string;
+  routerAlgorithmVersion: typeof routerAlgorithmVersion; signalDigest: string; vocabularyDigest: string; semanticHintsDigest: string;
 };
-
 export type ContinuationTokenClaims = {
-  version: typeof tokenVersion;
-  issuedAt: number;
-  expiresAt: number;
-  fingerprintDigest: string;
-  registryDigest: string;
-  configDigest: string;
-  routingDate: string;
-  targetAgent: string;
-  strict: boolean;
-  capabilities: string[];
-  projectIdentity: string;
-  routerAlgorithmVersion: typeof routerAlgorithmVersion;
-  signalDigest: string;
-  vocabularyDigest: string;
-  semanticHintsDigest: string;
-  promptDigest: string;
-  routingDigest: string;
-  questionDigest: string;
+  version: typeof tokenVersion; issuedAt: number; expiresAt: number;
+  fingerprintDigest: string; registryDigest: string; configDigest: string; routingDate: string;
+  targetAgent: string; strict: boolean; capabilities: string[]; projectIdentity: string;
+  routerAlgorithmVersion: typeof routerAlgorithmVersion; signalDigest: string; vocabularyDigest: string; semanticHintsDigest: string;
+  promptDigest: string; routingDigest: string; questionDigest: string;
 };
-
-export type ContinuationTokenOptions = {
-  secret?: Uint8Array | string;
-  now?: number | Date;
-  ttlMs?: number;
-};
-
-export type VerifyContinuationTokenInput = ContinuationTokenOptions & {
-  token: string;
-  binding: ContinuationBinding;
-  questions: readonly RouterClarificationQuestion[];
-};
-
-export type ValidatedContinuation = {
-  claims: ContinuationTokenClaims;
-  answers: ContinuationAnswer[];
-};
-
-export type ContinuationErrorCode =
-  | "continuation-invalid"
-  | "continuation-expired"
-  | "clarification-answer-invalid";
+export type ContinuationTokenOptions = { secret?: Uint8Array | string; now?: number | Date; ttlMs?: number };
+export type VerifyContinuationTokenInput = ContinuationTokenOptions & { token: string; binding: ContinuationBinding; questions: readonly RouterClarificationQuestion[] };
+export type ValidatedContinuation = { claims: ContinuationTokenClaims; answers: ContinuationAnswer[] };
+export type ContinuationErrorCode = "continuation-invalid" | "continuation-expired" | "clarification-answer-invalid";
 
 export class ContinuationTokenError extends Error {
   readonly code: ContinuationErrorCode;
-
-  constructor(code: ContinuationErrorCode, message: string) {
-    super(message);
-    this.name = "ContinuationTokenError";
-    this.code = code;
-  }
+  constructor(code: ContinuationErrorCode, message: string) { super(message); this.name = "ContinuationTokenError"; this.code = code; }
 }
 
-const invalid = (message: string): never => {
-  throw new ContinuationTokenError("continuation-invalid", message);
-};
-
-const answerInvalid = (message: string): never => {
-  throw new ContinuationTokenError("clarification-answer-invalid", message);
-};
-
+const invalid = (msg: string): never => { throw new ContinuationTokenError("continuation-invalid", msg); };
+const answerInvalid = (msg: string): never => { throw new ContinuationTokenError("clarification-answer-invalid", msg); };
 const asSecret = (secret?: Uint8Array | string) => {
-  const value = typeof secret === "string" ? Buffer.from(secret, "utf8") : secret ?? processSecret;
-  if (value.byteLength < 32) invalid("Continuation secret must contain at least 32 bytes.");
-  return value;
+  const v = typeof secret === "string" ? Buffer.from(secret, "utf8") : secret ?? processSecret;
+  if (v.byteLength < 32) invalid("Continuation secret must contain at least 32 bytes.");
+  return v;
 };
-
 const asNow = (now?: number | Date) => {
-  const value = now instanceof Date ? now.getTime() : now ?? Date.now();
-  if (!Number.isSafeInteger(value) || value < 0) invalid("Continuation timestamp is invalid.");
-  return value;
+  const v = now instanceof Date ? now.getTime() : now ?? Date.now();
+  if (!Number.isSafeInteger(v) || v < 0) invalid("Continuation timestamp is invalid.");
+  return v;
 };
-
-const normalizeText = (value: unknown, field: string, limit = maxStringLength) => {
-  if (typeof value !== "string") return invalid(`${field} must be a string.`);
-  const normalized = value.normalize("NFKC").trim();
-  if (!normalized || normalized.length > limit) invalid(`${field} is empty or too long.`);
-  return normalized;
+const normalizeText = (v: unknown, field: string, limit = maxStringLength) => {
+  if (typeof v !== "string") return invalid(`${field} must be a string.`);
+  const norm = v.normalize("NFKC").trim();
+  if (!norm || norm.length > limit) invalid(`${field} is empty or too long.`);
+  return norm;
 };
+const normalizeId = (v: unknown, field: string) => normalizeText(v, field, 128).toLowerCase();
 
-const normalizeId = (value: unknown, field: string) => normalizeText(value, field, 128).toLowerCase();
-
-const canonicalize = (value: unknown, at = "value"): string => {
-  if (value === null || typeof value === "string" || typeof value === "boolean") return JSON.stringify(value);
-  if (typeof value === "number") {
-    if (!Number.isFinite(value)) invalid(`${at} must contain only finite numbers.`);
-    return JSON.stringify(value);
-  }
-  if (Array.isArray(value)) return `[${value.map((item, index) => canonicalize(item, `${at}[${index}]`)).join(",")}]`;
-  if (typeof value === "object" && value !== null) {
-    if (Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null) {
-      invalid(`${at} must contain plain JSON values.`);
-    }
-    const entries = Object.entries(value).sort(([left], [right]) => left.localeCompare(right));
-    return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${canonicalize(item, `${at}.${key}`)}`).join(",")}}`;
+const canonicalize = (v: unknown, at = "value"): string => {
+  if (v === null || typeof v === "string" || typeof v === "boolean") return JSON.stringify(v);
+  if (typeof v === "number") return Number.isFinite(v) ? JSON.stringify(v) : invalid(`${at} must contain only finite numbers.`);
+  if (Array.isArray(v)) return `[${v.map((x, i) => canonicalize(x, `${at}[${i}]`)).join(",")}]`;
+  if (typeof v === "object") {
+    const proto = Object.getPrototypeOf(v);
+    if (proto !== Object.prototype && proto !== null) invalid(`${at} must contain plain JSON values.`);
+    return `{${Object.entries(v).sort(([a], [b]) => a.localeCompare(b)).map(([k, x]) => `${JSON.stringify(k)}:${canonicalize(x, `${at}.${k}`)}`).join(",")}}`;
   }
   return invalid(`${at} must contain only JSON values.`);
 };
 
-const base64urlEncode = (value: string | Uint8Array) => Buffer.from(value).toString("base64url");
-
-const base64urlDecode = (value: string): Buffer => {
-  if (!/^[A-Za-z0-9_-]+$/.test(value)) invalid("Continuation token encoding is invalid.");
-  try {
-    return Buffer.from(value, "base64url");
-  } catch {
-    return invalid("Continuation token encoding is invalid.");
-  }
+const b64uEnc = (v: string | Uint8Array) => Buffer.from(v).toString("base64url");
+const b64uDec = (v: string): Buffer => {
+  if (!/^[A-Za-z0-9_-]+$/.test(v)) invalid("Continuation token encoding is invalid.");
+  try { return Buffer.from(v, "base64url"); } catch { return invalid("Continuation token encoding is invalid."); }
 };
+const mac = (secret: Uint8Array, v: string) => createHmac("sha256", secret).update(v, "utf8").digest("hex");
+const digest = (secret: Uint8Array, v: unknown) => `hmac-sha256:${mac(secret, canonicalize(v))}`;
+const safeEqual = (a: string, b: string) => { const ab = Buffer.from(a, "utf8"), bb = Buffer.from(b, "utf8"); return ab.length === bb.length && timingSafeEqual(ab, bb); };
 
-const mac = (secret: Uint8Array, value: string) => createHmac("sha256", secret).update(value, "utf8").digest("hex");
-const digest = (secret: Uint8Array, value: unknown) => `hmac-sha256:${mac(secret, canonicalize(value))}`;
-
-const safeEqual = (left: string, right: string) => {
-  const leftBytes = Buffer.from(left, "utf8");
-  const rightBytes = Buffer.from(right, "utf8");
-  return leftBytes.length === rightBytes.length && timingSafeEqual(leftBytes, rightBytes);
-};
-
-const normalizedCapabilities = (capabilities: readonly string[]) => {
-  if (!Array.isArray(capabilities) || capabilities.length > 64) invalid("Capabilities are invalid.");
-  const values = capabilities.map((value, index) => normalizeId(value, `capabilities[${index}]`));
+const normalizedCapabilities = (caps: readonly string[]) => {
+  if (!Array.isArray(caps) || caps.length > 64) invalid("Capabilities are invalid.");
+  const values = caps.map((v, i) => normalizeId(v, `capabilities[${i}]`));
   if (new Set(values).size !== values.length) invalid("Capabilities must be unique.");
-  return values.sort((left, right) => left.localeCompare(right));
+  return values.sort((a, b) => a.localeCompare(b));
 };
 
 const normalizedQuestions = (questions: readonly RouterClarificationQuestion[]) => {
-  if (!Array.isArray(questions) || questions.length === 0 || questions.length > maxQuestions) {
-    invalid(`Questions must contain between 1 and ${maxQuestions} items.`);
-  }
+  if (!Array.isArray(questions) || !questions.length || questions.length > maxQuestions) invalid(`Questions must contain between 1 and ${maxQuestions} items.`);
   const seenIds = new Set<string>();
-  return questions.map((question, questionIndex) => {
-    if (!question || typeof question !== "object") invalid(`questions[${questionIndex}] is invalid.`);
-    const id = normalizeId(question.id, `questions[${questionIndex}].id`);
+  return questions.map((q, qi) => {
+    if (!q || typeof q !== "object") invalid(`questions[${qi}] is invalid.`);
+    const id = normalizeId(q.id, `questions[${qi}].id`);
     if (seenIds.has(id)) invalid("Question IDs must be unique.");
     seenIds.add(id);
-    const text = normalizeText(question.text, `questions[${questionIndex}].text`);
-    if (!Array.isArray(question.options) || question.options.length === 0 || question.options.length > 32) {
-      invalid(`questions[${questionIndex}].options are invalid.`);
-    }
-    const seenValues = new Set<string>();
-    const options = question.options.map((option, optionIndex) => {
-      if (!option || typeof option !== "object") invalid(`questions[${questionIndex}].options[${optionIndex}] is invalid.`);
-      const value = normalizeId(option.value, `questions[${questionIndex}].options[${optionIndex}].value`);
-      if (seenValues.has(value)) invalid("Question option values must be unique.");
-      seenValues.add(value);
-      return {
-        value,
-        label: normalizeText(option.label, `questions[${questionIndex}].options[${optionIndex}].label`),
-      };
+    const text = normalizeText(q.text, `questions[${qi}].text`);
+    if (!Array.isArray(q.options) || !q.options.length || q.options.length > 32) invalid(`questions[${qi}].options are invalid.`);
+    const seenVals = new Set<string>();
+    const options = q.options.map((opt, oi) => {
+      if (!opt || typeof opt !== "object") invalid(`questions[${qi}].options[${oi}] is invalid.`);
+      const value = normalizeId(opt.value, `questions[${qi}].options[${oi}].value`);
+      if (seenVals.has(value)) invalid("Question option values must be unique.");
+      seenVals.add(value);
+      return { value, label: normalizeText(opt.label, `questions[${qi}].options[${oi}].label`) };
     });
     return { id, text, options };
   });
 };
 
-const normalizedBinding = (binding: ContinuationBinding) => {
+const claimsFor = (binding: ContinuationBinding, questions: readonly RouterClarificationQuestion[], secret: Uint8Array, issuedAt: number, expiresAt: number): ContinuationTokenClaims => {
   if (!binding || typeof binding !== "object") invalid("Continuation binding is invalid.");
   if (typeof binding.strict !== "boolean") invalid("Continuation strict flag is invalid.");
   if (binding.routerAlgorithmVersion !== routerAlgorithmVersion) invalid("Continuation router algorithm version is invalid.");
+  const targetAgent = normalizeId(binding.targetAgent, "targetAgent"), capabilities = normalizedCapabilities(binding.capabilities);
   return {
+    version: tokenVersion, issuedAt, expiresAt, targetAgent, strict: binding.strict, capabilities, routerAlgorithmVersion: binding.routerAlgorithmVersion,
     fingerprintDigest: normalizeText(binding.fingerprintDigest, "fingerprintDigest"),
     registryDigest: normalizeText(binding.registryDigest, "registryDigest"),
     configDigest: normalizeText(binding.configDigest, "configDigest"),
     routingDate: normalizeText(binding.routingDate, "routingDate"),
-    targetAgent: normalizeId(binding.targetAgent, "targetAgent"),
-    strict: binding.strict,
-    capabilities: normalizedCapabilities(binding.capabilities),
-    promptProjection: binding.promptProjection,
-    routingProjection: binding.routingProjection,
     projectIdentity: normalizeText(binding.projectIdentity, "projectIdentity"),
-    routerAlgorithmVersion: binding.routerAlgorithmVersion,
     signalDigest: normalizeText(binding.signalDigest, "signalDigest"),
     vocabularyDigest: normalizeText(binding.vocabularyDigest, "vocabularyDigest"),
     semanticHintsDigest: normalizeText(binding.semanticHintsDigest, "semanticHintsDigest"),
+    promptDigest: digest(secret, binding.promptProjection),
+    routingDigest: digest(secret, { targetAgent, strict: binding.strict, capabilities, projection: binding.routingProjection }),
+    questionDigest: digest(secret, normalizedQuestions(questions)),
   };
-};
-
-const claimsFor = (
-  binding: ContinuationBinding,
-  questions: readonly RouterClarificationQuestion[],
-  secret: Uint8Array,
-  issuedAt: number,
-  expiresAt: number,
-): ContinuationTokenClaims => {
-  const normalized = normalizedBinding(binding);
-  const normalizedQuestionSet = normalizedQuestions(questions);
-  return {
-    version: tokenVersion,
-    issuedAt,
-    expiresAt,
-    fingerprintDigest: normalized.fingerprintDigest,
-    registryDigest: normalized.registryDigest,
-    configDigest: normalized.configDigest,
-    routingDate: normalized.routingDate,
-    targetAgent: normalized.targetAgent,
-    strict: normalized.strict,
-    capabilities: normalized.capabilities,
-    projectIdentity: normalized.projectIdentity,
-    routerAlgorithmVersion: normalized.routerAlgorithmVersion,
-    signalDigest: normalized.signalDigest,
-    vocabularyDigest: normalized.vocabularyDigest,
-    semanticHintsDigest: normalized.semanticHintsDigest,
-    promptDigest: digest(secret, normalized.promptProjection),
-    routingDigest: digest(secret, {
-      targetAgent: normalized.targetAgent,
-      strict: normalized.strict,
-      capabilities: normalized.capabilities,
-      projection: normalized.routingProjection,
-    }),
-    questionDigest: digest(secret, normalizedQuestionSet),
-  };
-};
-
-const sign = (header: string, payload: string, secret: Uint8Array) => mac(secret, `${header}.${payload}`);
-
-const serializeClaims = (claims: ContinuationTokenClaims, secret: Uint8Array) => {
-  const header = base64urlEncode(JSON.stringify({ alg: algorithm, typ: "SRCT", version: 1 }));
-  const payload = base64urlEncode(canonicalize(claims));
-  return `${header}.${payload}.${sign(header, payload, secret)}`;
 };
 
 const parseClaims = (token: string, secret: Uint8Array): ContinuationTokenClaims => {
   if (typeof token !== "string" || Buffer.byteLength(token, "utf8") > maxTokenBytes) invalid("Continuation token is invalid.");
   const parts = token.split(".");
-  if (parts.length !== 3) invalid("Continuation token structure is invalid.");
-  const [encodedHeader, encodedPayload, signature] = parts;
-  if (!encodedHeader || !encodedPayload || !signature) invalid("Continuation token structure is invalid.");
-  const headerBytes = base64urlDecode(encodedHeader);
-  const payloadBytes = base64urlDecode(encodedPayload);
-  if (!safeEqual(sign(encodedHeader, encodedPayload, secret), signature)) invalid("Continuation token signature is invalid.");
-  let header: unknown;
-  let payload: unknown;
-  try {
-    header = JSON.parse(headerBytes.toString("utf8"));
-    payload = JSON.parse(payloadBytes.toString("utf8"));
-  } catch {
-    invalid("Continuation token JSON is invalid.");
-  }
-  if (canonicalize(header) !== canonicalize({ alg: algorithm, typ: "SRCT", version: 1 })) invalid("Continuation token header is invalid.");
+  if (parts.length !== 3 || parts.some((p) => !p)) invalid("Continuation token structure is invalid.");
+  const [encH, encP, sig] = parts;
+  const hBytes = b64uDec(encH), pBytes = b64uDec(encP);
+  if (!safeEqual(mac(secret, `${encH}.${encP}`), sig)) invalid("Continuation token signature is invalid.");
+  let header: unknown, payload: unknown;
+  try { header = JSON.parse(hBytes.toString("utf8")); payload = JSON.parse(pBytes.toString("utf8")); } catch { invalid("Continuation token JSON is invalid."); }
+  if (canonicalize(header) !== canonicalize(HEADER)) invalid("Continuation token header is invalid.");
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) invalid("Continuation token claims are invalid.");
   const claims = payload as Record<string, unknown>;
-  const allowed = new Set([
-    "version", "issuedAt", "expiresAt", "fingerprintDigest", "registryDigest", "configDigest", "routingDate",
-    "targetAgent", "strict", "capabilities", "projectIdentity", "promptDigest", "routingDigest", "questionDigest",
-    "routerAlgorithmVersion", "signalDigest", "vocabularyDigest", "semanticHintsDigest",
-  ]);
-  const unknown = Object.keys(claims).find((key) => !allowed.has(key));
+  const unknown = Object.keys(claims).find((k) => !ALLOWED_CLAIMS.has(k));
   if (unknown) invalid(`Continuation token contains unknown claim ${unknown}.`);
-  if (claims.version !== tokenVersion || typeof claims.issuedAt !== "number" || typeof claims.expiresAt !== "number" ||
-    !Number.isSafeInteger(claims.issuedAt) || !Number.isSafeInteger(claims.expiresAt) || claims.expiresAt <= claims.issuedAt ||
-    typeof claims.fingerprintDigest !== "string" || typeof claims.registryDigest !== "string" || typeof claims.configDigest !== "string" ||
-    typeof claims.routingDate !== "string" || typeof claims.targetAgent !== "string" || typeof claims.strict !== "boolean" ||
-    !Array.isArray(claims.capabilities) || !claims.capabilities.every((value) => typeof value === "string") ||
-    typeof claims.projectIdentity !== "string" ||
-    claims.routerAlgorithmVersion !== routerAlgorithmVersion || typeof claims.signalDigest !== "string" ||
-    typeof claims.vocabularyDigest !== "string" || typeof claims.semanticHintsDigest !== "string" ||
-    typeof claims.promptDigest !== "string" || typeof claims.routingDigest !== "string" || typeof claims.questionDigest !== "string") {
-    invalid("Continuation token claims have invalid types.");
-  }
+  if (
+    claims.version !== tokenVersion || claims.routerAlgorithmVersion !== routerAlgorithmVersion || typeof claims.strict !== "boolean" ||
+    !Number.isSafeInteger(claims.issuedAt) || !Number.isSafeInteger(claims.expiresAt) || (claims.expiresAt as number) <= (claims.issuedAt as number) ||
+    !Array.isArray(claims.capabilities) || !claims.capabilities.every((v) => typeof v === "string") || CLAIM_STRING_KEYS.some((k) => typeof claims[k] !== "string")
+  ) invalid("Continuation token claims have invalid types.");
   return claims as unknown as ContinuationTokenClaims;
 };
 
-const assertBinding = (
-  claims: ContinuationTokenClaims,
-  binding: ContinuationBinding,
-  questions: readonly RouterClarificationQuestion[],
-  secret: Uint8Array,
-) => {
-  const expected = claimsFor(binding, questions, secret, claims.issuedAt, claims.expiresAt);
-  if (canonicalize(claims) !== canonicalize(expected)) invalid("Continuation token binding does not match the current request.");
-};
-
-export const createContinuationToken = (
-  binding: ContinuationBinding,
-  questions: readonly RouterClarificationQuestion[],
-  options: ContinuationTokenOptions = {},
-) => {
-  const secret = asSecret(options.secret);
-  const issuedAt = asNow(options.now);
-  const ttlMs = options.ttlMs ?? defaultTtlMs;
+export const createContinuationToken = (binding: ContinuationBinding, questions: readonly RouterClarificationQuestion[], options: ContinuationTokenOptions = {}) => {
+  const secret = asSecret(options.secret), issuedAt = asNow(options.now), ttlMs = options.ttlMs ?? defaultTtlMs;
   if (!Number.isSafeInteger(ttlMs) || ttlMs < 1 || ttlMs > defaultTtlMs) invalid("Continuation token TTL must be between 1 ms and 15 minutes.");
   const expiresAt = issuedAt + ttlMs;
   if (!Number.isSafeInteger(expiresAt)) invalid("Continuation token expiration is invalid.");
-  const token = serializeClaims(claimsFor(binding, questions, secret, issuedAt, expiresAt), secret);
+  const encH = b64uEnc(JSON.stringify(HEADER)), encP = b64uEnc(canonicalize(claimsFor(binding, questions, secret, issuedAt, expiresAt)));
+  const token = `${encH}.${encP}.${mac(secret, `${encH}.${encP}`)}`;
   if (Buffer.byteLength(token, "utf8") > maxTokenBytes) invalid("Continuation token exceeds the maximum size.");
   return { token, expiresAt: new Date(expiresAt).toISOString() };
 };
 
-export const verifyContinuationToken = ({
-  token,
-  binding,
-  questions,
-  secret: rawSecret,
-  now,
-}: VerifyContinuationTokenInput): ContinuationTokenClaims => {
-  const secret = asSecret(rawSecret);
-  const claims = parseClaims(token, secret);
-  const currentTime = asNow(now);
-  if (currentTime >= claims.expiresAt) {
-    throw new ContinuationTokenError("continuation-expired", "Continuation token has expired.");
-  }
+export const verifyContinuationToken = ({ token, binding, questions, secret: rawSecret, now }: VerifyContinuationTokenInput): ContinuationTokenClaims => {
+  const secret = asSecret(rawSecret), claims = parseClaims(token, secret), currentTime = asNow(now);
+  if (currentTime >= claims.expiresAt) throw new ContinuationTokenError("continuation-expired", "Continuation token has expired.");
   if (currentTime < claims.issuedAt) invalid("Continuation token is not valid yet.");
-  assertBinding(claims, binding, questions, secret);
+  if (canonicalize(claims) !== canonicalize(claimsFor(binding, questions, secret, claims.issuedAt, claims.expiresAt))) invalid("Continuation token binding does not match the current request.");
   return claims;
 };
 
-export const validateClarificationAnswers = (
-  questions: readonly RouterClarificationQuestion[],
-  answers: readonly ContinuationAnswer[],
-): ContinuationAnswer[] => {
+export const validateClarificationAnswers = (questions: readonly RouterClarificationQuestion[], answers: readonly ContinuationAnswer[]): ContinuationAnswer[] => {
   const normalized = normalizedQuestions(questions);
-  if (!Array.isArray(answers) || answers.length !== normalized.length) {
-    answerInvalid("Exactly one answer is required for every clarification question.");
-  }
-  const questionsById = new Map(normalized.map((question) => [question.id, question]));
-  const seen = new Set<string>();
-  return answers.map((answer, index) => {
-    if (!answer || typeof answer !== "object") answerInvalid(`answers[${index}] is invalid.`);
-    const questionId = normalizeId(answer.questionId, `answers[${index}].questionId`);
-    const value = normalizeId(answer.value, `answers[${index}].value`);
-    if (seen.has(questionId)) answerInvalid(`answers[${index}] duplicates a question.`);
+  if (!Array.isArray(answers) || answers.length !== normalized.length) answerInvalid("Exactly one answer is required for every clarification question.");
+  const byId = new Map(normalized.map((q) => [q.id, q])), seen = new Set<string>();
+  return answers.map((answer, i) => {
+    if (!answer || typeof answer !== "object") answerInvalid(`answers[${i}] is invalid.`);
+    const questionId = normalizeId(answer.questionId, `answers[${i}].questionId`), value = normalizeId(answer.value, `answers[${i}].value`);
+    if (seen.has(questionId)) answerInvalid(`answers[${i}] duplicates a question.`);
     seen.add(questionId);
-    const question = questionsById.get(questionId);
-    if (!question) return answerInvalid(`answers[${index}] references an unknown question.`);
-    if (!question.options.some((option) => option.value === value)) answerInvalid(`answers[${index}] contains an unsupported option.`);
+    const q = byId.get(questionId) ?? answerInvalid(`answers[${i}] references an unknown question.`);
+    if (!q.options.some((o) => o.value === value)) answerInvalid(`answers[${i}] contains an unsupported option.`);
     return { questionId, value };
-  }).sort((left, right) => left.questionId.localeCompare(right.questionId));
+  }).sort((a, b) => a.questionId.localeCompare(b.questionId));
 };
 
-export const validateContinuation = ({
-  answers,
-  ...input
-}: VerifyContinuationTokenInput & { answers: readonly ContinuationAnswer[] }): ValidatedContinuation => ({
-  claims: verifyContinuationToken(input),
-  answers: validateClarificationAnswers(input.questions, answers),
+export const validateContinuation = ({ answers, ...input }: VerifyContinuationTokenInput & { answers: readonly ContinuationAnswer[] }): ValidatedContinuation => ({
+  claims: verifyContinuationToken(input), answers: validateClarificationAnswers(input.questions, answers),
 });
 
 export const continuationTokenTtlMs = defaultTtlMs;

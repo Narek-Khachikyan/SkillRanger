@@ -1,9 +1,6 @@
 import type { VerificationFinding, VerificationReport } from "../../../runtime/types.ts";
 
-export type EvidenceEntry = {
-  statement: string;
-  source?: string;
-};
+export type EvidenceEntry = { statement: string; source?: string };
 
 export type DesignBrief = {
   schemaVersion: "1.0";
@@ -15,23 +12,9 @@ export type DesignBrief = {
     usageFrequency: "rare" | "occasional" | "frequent" | "continuous" | "unknown";
     stakes: string[];
   };
-  surface: {
-    type: string;
-    primaryAction: string;
-    supportedViewports: number[];
-    requiredStates: string[];
-  };
-  direction: {
-    requestedTone: string[];
-    antiGoals: string[];
-    existingDirection: string;
-  };
-  evidence: {
-    observed: EvidenceEntry[];
-    inferred: EvidenceEntry[];
-    assumed: EvidenceEntry[];
-    unknown: EvidenceEntry[];
-  };
+  surface: { type: string; primaryAction: string; supportedViewports: number[]; requiredStates: string[] };
+  direction: { requestedTone: string[]; antiGoals: string[]; existingDirection: string };
+  evidence: Record<"observed" | "inferred" | "assumed" | "unknown", EvidenceEntry[]>;
 };
 
 export type DesignRecipe = {
@@ -73,17 +56,11 @@ export type DesignDirectionCommon = {
 
 export type DesignDirectionIdentity = {
   macrostructure: string;
-  themeAxes: {
-    paperBand: string;
-    displayStyle: string;
-    accentHue: string;
-  };
+  themeAxes: { paperBand: string; displayStyle: string; accentHue: string };
 };
 
 export type DesignDirectionV10 = DesignDirectionCommon & { schemaVersion: "1.0" };
-
 export type DesignDirectionV11 = DesignDirectionCommon & DesignDirectionIdentity & { schemaVersion: "1.1" };
-
 export type DesignDirection = DesignDirectionV10 | DesignDirectionV11;
 
 export type BrowserObservation = {
@@ -103,7 +80,4 @@ export type BrowserObservation = {
   screenshotPath?: string;
 };
 
-export type DesignValidationResult = {
-  findings: VerificationFinding[];
-  report: VerificationReport;
-};
+export type DesignValidationResult = { findings: VerificationFinding[]; report: VerificationReport };

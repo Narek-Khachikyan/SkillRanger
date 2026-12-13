@@ -8,16 +8,10 @@ export const compareRecipeExamplePack = (
   direction: Pick<DesignDirection, "recipeId" | "selectedRuleIds">,
 ): RecipeExampleComparison => {
   const selectedRuleIds = [...(direction.selectedRuleIds ?? [])];
-  const referenceScene = pack.scenes.find((scene) =>
-    scene.quality === "good" && scene.viewport === "desktop" && scene.state === "success",
-  );
-  const badReferenceScene = pack.scenes.find((scene) =>
-    scene.quality === "bad" && scene.viewport === "desktop" && scene.state === "success",
-  );
-  const referenceRuleIds = referenceScene?.appliedRuleIds ?? [];
-  const badReferenceRuleIds = badReferenceScene?.violatedRuleIds ?? [];
-  const matchedRuleIds = selectedRuleIds.filter((id) => referenceRuleIds.includes(id));
-  const matchedViolationRuleIds = selectedRuleIds.filter((id) => badReferenceRuleIds.includes(id));
+  const goodScene = pack.scenes.find((s) => s.quality === "good" && s.viewport === "desktop" && s.state === "success");
+  const badScene = pack.scenes.find((s) => s.quality === "bad" && s.viewport === "desktop" && s.state === "success");
+  const referenceRuleIds = goodScene?.appliedRuleIds ?? [];
+  const badReferenceRuleIds = badScene?.violatedRuleIds ?? [];
   const findings: string[] = [];
   const library = loadDesignRuleLibrarySync();
 
@@ -25,9 +19,9 @@ export const compareRecipeExamplePack = (
   if (selectedRuleIds.length !== designRuleFamilies.length || new Set(selectedRuleIds).size !== selectedRuleIds.length) {
     findings.push("Design direction must select six unique rules before example comparison.");
   }
-  if (!referenceScene || !badReferenceScene) findings.push("The pack must provide good and bad desktop success reference scenes.");
+  if (!goodScene || !badScene) findings.push("The pack must provide good and bad desktop success reference scenes.");
   for (const ruleId of selectedRuleIds) {
-    const rule = library.rules.find((candidate) => candidate.id === ruleId);
+    const rule = library.rules.find((r) => r.id === ruleId);
     if (!rule) findings.push(`Selected rule is not in the design rule library: ${ruleId}`);
     else if (!rule.recipeIds.includes("*") && !rule.recipeIds.includes(direction.recipeId)) {
       findings.push(`Selected rule is incompatible with ${direction.recipeId}: ${ruleId}`);
@@ -40,8 +34,8 @@ export const compareRecipeExamplePack = (
     selectedRuleIds,
     referenceRuleIds,
     badReferenceRuleIds,
-    matchedRuleIds,
-    matchedViolationRuleIds,
+    matchedRuleIds: selectedRuleIds.filter((id) => referenceRuleIds.includes(id)),
+    matchedViolationRuleIds: selectedRuleIds.filter((id) => badReferenceRuleIds.includes(id)),
     findings,
   };
 };

@@ -5,390 +5,205 @@ import { scanProject } from "../../scanner/index.ts";
 import { parseTrigger } from "../../router/trigger.ts";
 import { loadRouterGoldenCases, routerEvalRoutingDate, type RouterGoldenCase } from "../../router/fixtures.ts";
 import { runRoutingEntry } from "../../router/entry.ts";
-import type { RoutingPipelineDecision } from "../../router/pipeline.ts";
 import { canonicalizeJson } from "../../router/store.ts";
 import { loadRoutingWorld, type RoutingWorldRegistry } from "../../router/world.ts";
 import type { InstalledSkill } from "../../types.ts";
 import { evaluateModelAssistedRouter } from "./model-assisted.ts";
 import { canonicalSkillId, emptyFingerprint, privacyLeakageCountFor, publicOutcomeStatus, skillIndexById } from "./helpers.ts";
 
-// 2026-08-29: backend domain (api-design/persistence/auth) consciously overlaps
-// synthetic fixtures (database/mobile/backend-api) on generic tokens like
-// "backend"/"postgresql"/"api". Measured 0.888/0.974 vs 0.839/1.0 at b0c54be;
-// tightened to 0.85/0.95 to keep regression signal (see ADR 0012 + docs/router-evals.md:81).
-// crossDomain 0.4 reflects synthetic natural-language paraphrase suite not yet
-// re-anchored to real backend; primaryAccuracy 0.9 reflects ambiguous prompts.
+// Thresholds anchored to ADR 0012 + docs/router-evals.md.
 export const routerEvalThresholds = {
-  statusAccuracy: 1,
-  primaryAccuracy: 0.9,
-  domainPrecision: 0.85,
-  domainRecall: 0.95,
-  companionUsefulness: 1,
-  irrelevantSelectionRate: 0,
-  noMatchCorrectness: 1,
-  clarificationCorrectness: 1,
-  decompositionCorrectness: 1,
-  strictEligibilityCorrectness: 1,
-  naturalLanguageSignalRecall: 0.9,
-  naturalLanguagePrimarySkillAccuracy: 0.88,
-  requiredCompanionRecall: 1,
-  forbiddenSelectionRate: 0,
-  requiredSkillInclusion: 1,
-  falsePositiveCompanionRate: 0.1,
-  sameDomainDecompositionErrors: 0,
-  crossDomainDecompositionCorrectness: 0.4,
-  privacyLeakageCount: 0,
-  deterministic: true,
+  statusAccuracy: 1, primaryAccuracy: 0.9, domainPrecision: 0.85, domainRecall: 0.95,
+  companionUsefulness: 1, irrelevantSelectionRate: 0, noMatchCorrectness: 1, clarificationCorrectness: 1,
+  decompositionCorrectness: 1, strictEligibilityCorrectness: 1, naturalLanguageSignalRecall: 0.9,
+  naturalLanguagePrimarySkillAccuracy: 0.88, requiredCompanionRecall: 1, forbiddenSelectionRate: 0,
+  requiredSkillInclusion: 1, falsePositiveCompanionRate: 0.1, sameDomainDecompositionErrors: 0,
+  crossDomainDecompositionCorrectness: 0.4, privacyLeakageCount: 0, deterministic: true,
 } as const;
 
-// The whole pipeline input core (router packs, router skill metadata, canonical
-// routing documents, domain metadata, routing packs, routing context with the
-// real base registry digest) is built by the Routing world loader; this adapter
-// only adds the fingerprint, which is adapter-owned.
+const ratio = (num: number, den: number) => Number((num / den).toFixed(3));
+const sortedEqual = (a: string[], b: string[]) => canonicalizeJson([...a].sort()) === canonicalizeJson([...b].sort());
+
 const buildCaseInput = async (root: string, input: RouterGoldenCase, normalizedIntent: string) => {
-  // "test-fixture" golden cases compose the bundled world with the fixture packs
-  // (override-by-id), which is exactly the loader's merge mode.
   const registry: RoutingWorldRegistry = input.registry === "bundled"
     ? { kind: "bundled", root: defaultRegistryRoot }
     : { kind: "merge", root: defaultRegistryRoot, fixtureRoot: path.join(root, "tests", "fixtures", "router-packs") };
-  // Installed marking is an explicit loader input: the strict-installed case
-  // passes its controlled installed-skill list, every other case stays empty so
-  // evaluation determinism never depends on the machine's lockfile.
-  const installed: InstalledSkill[] = input.id === "strict-installed"
-    ? [{
-        skillId: "backend.auth-implementation",
-        version: "1.0.0",
-        checksum: `sha256:${"a".repeat(64)}`,
-        targetAgent: "codex",
-        scope: "repo",
-        installedPath: ".agents/skills/backend.auth-implementation",
-        source: { type: "curated", registry: "local", path: "skills/frontend" },
-        audit: { riskLevel: "low", securityScore: 1, findings: [] },
-      }]
-    : [];
-  const world = await loadRoutingWorld({
-    registry,
-    projectRoot: root,
-    targetAgent: "codex",
-    skillInputs: {},
-    intent: normalizedIntent,
-    installed,
-  });
-  const fingerprint = input.registry === "bundled" && input.fixture === "frontend"
-    ? await scanProject(path.join(root, "fixtures", "next-react-ts"))
-    : emptyFingerprint(root);
+  const installed: InstalledSkill[] = input.id === "strict-installed" ? [{
+    skillId: "backend.auth-implementation", version: "1.0.0", checksum: `sha256:${"a".repeat(64)}`,
+    targetAgent: "codex", scope: "repo", installedPath: ".agents/skills/backend.auth-implementation",
+    source: { type: "curated", registry: "local", path: "skills/frontend" },
+    audit: { riskLevel: "low", securityScore: 1, findings: [] },
+  }] : [];
+  const [world, fingerprint] = await Promise.all([
+    loadRoutingWorld({ registry, projectRoot: root, targetAgent: "codex", skillInputs: {}, intent: normalizedIntent, installed }),
+    input.registry === "bundled" && input.fixture === "frontend" ? scanProject(path.join(root, "fixtures", "next-react-ts")) : Promise.resolve(emptyFingerprint(root)),
+  ]);
   return { world, fingerprint };
 };
 
 const evaluateCase = async (root: string, input: RouterGoldenCase) => {
   const parsed = parseTrigger({ prompt: input.prompt, mode: "explicit" });
-  if (!parsed.activated) return { status: parsed.reason, domainIds: [], primaryDomainId: undefined, selectedSkillCount: 0, selectedCompanionCount: 0, usefulCompanionCount: 0, instructionBytes: 0, privacyLeakageCount: 0, deterministic: true };
-  const metadata = await buildCaseInput(root, input, parsed.normalizedIntent);
-  // Router evals enter through the same deep Routing entry as production: the
-  // entry assembles the pipeline input (including production capability
-  // normalization) and the eval consumes the routing decision, with no disk
-  // persistence. Replaying the whole decision (signals, outcome, warnings,
-  // selections, digests) through the entry replaces the per-stage replay checks
-  // of the hand-rolled orchestration and proves determinism on the same surface
-  // production uses.
-  const entryInput = {
-    world: metadata.world,
-    fingerprint: metadata.fingerprint,
-    trigger: parsed,
-    activation: { mode: "explicit" as const },
-    targetAgent: "codex",
-    strict: input.strict,
-    capabilities: input.capabilities,
-    routingDate: routerEvalRoutingDate,
-  };
-  const decision = runRoutingEntry(entryInput);
-  const replay = runRoutingEntry(entryInput);
-  const deterministic = canonicalizeJson(decision) === canonicalizeJson(replay);
-  const outcome = decision.outcome;
-  const status = publicOutcomeStatus(outcome.status);
-  const expectedDomains = new Set(input.expected.domainIds);
-  const selected = outcome.status === "prepared" ? outcome.selections : undefined;
-  // Agent-context selections (core universal skills included) are always-on
-  // guidance, not companions; they never count toward companion usefulness.
-  const companions = selected ? [...selected.environment, ...selected.companions, ...selected.verification] : [];
-  const usefulCompanions = companions.filter(({ domains, reasons }) =>
-    domains.some((id) => expectedDomains.has(id)) || reasons.some((reason) => !reason.startsWith("domain-match:"))
-  );
-  const signalIds = [...new Set([
-    ...decision.signals.matchedSignals.map(({ kind, id }) => `${kind}:${id}`),
-    ...(decision.taskProfile?.evidence.filter(({ source }) => source === "prompt").map(({ kind, id }) => `${kind}:${id}`) ?? []),
-    ...decision.signals.routingIntentTags.map((id) => `intent:${id}`),
-  ])];
-  // An analysis-level decomposition decision (two or more subtasks) reports the
-  // per-subtask candidate domain; any other outcome reports the routed domain
-  // candidates. Clarification outcomes report the ambiguous domain ids.
-  const domainIds = outcome.status === "decomposition_required" && decision.taskProfile!.subtasks.length >= 2
-    ? decision.taskProfile!.subtasks.map(({ candidateDomainIds }) => candidateDomainIds[0]).filter((id): id is string => id !== undefined)
-    : outcome.status === "clarification_required"
-      ? decision.continuation.ambiguousDomainIds
-      : decision.domains.map(({ id }) => id);
-  const primaryDomainId = outcome.status === "prepared"
-    ? outcome.primaryDomain
-    : decision.domains.find(({ role }) => role === "primary")?.id;
-  const skillById = skillIndexById(metadata.world.skills);
-  const serialized = JSON.stringify(decision);
-  // The shared privacy-canary helper (with deduplication) keeps the leakage
-  // metric identical across both evaluation suites.
-  const privacyLeakageCount = privacyLeakageCountFor(input.prompt, serialized);
-  const primaryExclusionReasons = Object.fromEntries([...new Set(decision.rejections.map(({ skillId }) => skillId))].map((skillId) => [
-    skillId,
-    decision.rejections.filter((rejection) => rejection.skillId === skillId).map(({ reason }) => reason),
-  ]));
-  if (outcome.status !== "prepared") {
+  if (!parsed.activated) {
     return {
-      status,
-      domainIds,
-      primaryDomainId,
-      selectedSkillCount: 0,
-      selectedCompanionCount: 0,
-      usefulCompanionCount: 0,
-      instructionBytes: 0,
-      privacyLeakageCount,
-      deterministic,
-      signalIds,
-      primarySkillId: undefined,
-      selectedCompanionIds: [],
-      selectedSkillIds: [],
-      primaryExclusionReasons,
-      decomposedGoals: outcome.status === "decomposition_required" && decision.taskProfile!.subtasks.length >= 2
-        ? decision.taskProfile!.subtasks.map(({ normalizedGoal }) => normalizedGoal)
-        : [],
+      status: parsed.reason, domainIds: [] as string[], primaryDomainId: undefined as string | undefined,
+      selectedSkillCount: 0, selectedCompanionCount: 0, usefulCompanionCount: 0, instructionBytes: 0,
+      privacyLeakageCount: 0, deterministic: true, signalIds: [] as string[], primarySkillId: undefined as string | undefined,
+      selectedCompanionIds: [] as string[], selectedSkillIds: [] as string[],
+      primaryExclusionReasons: {} as Record<string, string[]>, decomposedGoals: [] as string[],
     };
   }
-  const selectedCompanions = [...outcome.selections.environment, ...outcome.selections.companions, ...outcome.selections.verification];
+  const metadata = await buildCaseInput(root, input, parsed.normalizedIntent);
+  const entryInput = {
+    world: metadata.world, fingerprint: metadata.fingerprint, trigger: parsed, activation: { mode: "explicit" as const },
+    targetAgent: "codex", strict: input.strict, capabilities: input.capabilities, routingDate: routerEvalRoutingDate,
+  };
+  const decision = runRoutingEntry(entryInput), deterministic = canonicalizeJson(decision) === canonicalizeJson(runRoutingEntry(entryInput));
+  const { outcome } = decision, expectedDomains = new Set(input.expected.domainIds);
+  const prepared = outcome.status === "prepared" ? outcome : undefined;
+  const companions = prepared ? [...prepared.selections.environment, ...prepared.selections.companions, ...prepared.selections.verification] : [];
+  const usefulCompanions = companions.filter(({ domains, reasons }) => domains.some((id) => expectedDomains.has(id)) || reasons.some((r) => !r.startsWith("domain-match:")));
+  const isMultiSubtask = outcome.status === "decomposition_required" && decision.taskProfile!.subtasks.length >= 2;
+  const domainIds = isMultiSubtask
+    ? decision.taskProfile!.subtasks.map((s) => s.candidateDomainIds[0]).filter((id): id is string => id !== undefined)
+    : outcome.status === "clarification_required" ? decision.continuation.ambiguousDomainIds : decision.domains.map((d) => d.id);
+  const skillById = skillIndexById(metadata.world.skills);
   return {
-    status,
-    domainIds,
-    primaryDomainId,
-    selectedSkillCount: outcome.selectedSkillIds.length,
-    selectedCompanionCount: selectedCompanions.length,
-    usefulCompanionCount: usefulCompanions.length,
-    instructionBytes: outcome.selectedSkillIds.reduce((sum, skillId) => sum + (skillById.get(canonicalSkillId(skillId))?.instructionBytes ?? 0), 0),
-    privacyLeakageCount,
-    deterministic,
-    signalIds,
-    primarySkillId: outcome.selections.primary.skillId,
-    selectedCompanionIds: outcome.selections.companions.map(({ skillId }) => skillId),
-    selectedSkillIds: outcome.selectedSkillIds,
-    primaryExclusionReasons,
-    decomposedGoals: [],
+    status: publicOutcomeStatus(outcome.status), domainIds,
+    primaryDomainId: prepared ? prepared.primaryDomain : decision.domains.find((d) => d.role === "primary")?.id,
+    selectedSkillCount: prepared ? prepared.selectedSkillIds.length : 0,
+    selectedCompanionCount: companions.length, usefulCompanionCount: usefulCompanions.length,
+    instructionBytes: prepared ? prepared.selectedSkillIds.reduce((s, id) => s + (skillById.get(canonicalSkillId(id))?.instructionBytes ?? 0), 0) : 0,
+    privacyLeakageCount: privacyLeakageCountFor(input.prompt, JSON.stringify(decision)), deterministic,
+    signalIds: [...new Set([
+      ...decision.signals.matchedSignals.map(({ kind, id }) => `${kind}:${id}`),
+      ...(decision.taskProfile?.evidence.filter((e) => e.source === "prompt").map(({ kind, id }) => `${kind}:${id}`) ?? []),
+      ...decision.signals.routingIntentTags.map((id) => `intent:${id}`),
+    ])],
+    primarySkillId: prepared?.selections.primary.skillId,
+    selectedCompanionIds: prepared ? prepared.selections.companions.map((c) => c.skillId) : [],
+    selectedSkillIds: prepared ? prepared.selectedSkillIds : [],
+    primaryExclusionReasons: Object.fromEntries([...new Set(decision.rejections.map((r) => r.skillId))].map((id) => [id, decision.rejections.filter((r) => r.skillId === id).map((r) => r.reason)])),
+    decomposedGoals: isMultiSubtask ? decision.taskProfile!.subtasks.map((s) => s.normalizedGoal) : [],
   };
 };
 
-const summarize = (cases: RouterGoldenCase[], results: Awaited<ReturnType<typeof evaluateCase>>[]) => {
-  const expectedDomains = cases.map(({ expected }) => new Set(expected.domainIds));
-  const domainMatches = results.reduce((sum, result, index) => sum + result.domainIds.filter((id) => expectedDomains[index]?.has(id) ?? false).length, 0);
-  const predictedDomains = results.reduce((sum, result) => sum + result.domainIds.length, 0);
-  const expectedDomainCount = cases.reduce((sum, input) => sum + input.expected.domainIds.length, 0);
-  const preparedIndexes = cases.flatMap((input, index) => input.expected.status === "prepared" && input.expected.domainIds.length > 0 ? [index] : []);
-  const requiredSkillInclusion = (() => {
-    const declaring = cases.flatMap((input, index) => (input.expected.requiredSkillIds ?? []).length > 0 ? [index] : []);
-    if (declaring.length === 0) return 1;
-    const covered = declaring.filter((index) => {
-      const required = cases[index]?.expected.requiredSkillIds ?? [];
-      const selected = results[index]?.selectedSkillIds ?? [];
-      return required.every((skillId) => selected.includes(skillId));
-    }).length;
-    return Number((covered / declaring.length).toFixed(3));
-  })();
-  const categoryAccuracy = (status: RouterGoldenCase["expected"]["status"], predicate: (actual: string) => boolean = (actual) => actual === status) => {
-    const indexes = cases.flatMap((input, index) => input.expected.status === status ? [index] : []);
-    return indexes.length === 0 ? 1 : indexes.filter((index) => predicate(results[index].status)).length / indexes.length;
+type CaseResult = Awaited<ReturnType<typeof evaluateCase>>;
+
+const summarize = (cases: RouterGoldenCase[], results: CaseResult[]) => {
+  const expDomains = cases.map((c) => new Set(c.expected.domainIds));
+  const domainMatches = results.reduce((s, r, i) => s + r.domainIds.filter((id) => expDomains[i]?.has(id) ?? false).length, 0);
+  const predictedDomains = results.reduce((s, r) => s + r.domainIds.length, 0), expectedDomainCount = cases.reduce((s, c) => s + c.expected.domainIds.length, 0);
+  const preparedIdx = cases.flatMap((c, i) => (c.expected.status === "prepared" && c.expected.domainIds.length > 0 ? [i] : []));
+  const declaringReqIdx = cases.flatMap((c, i) => ((c.expected.requiredSkillIds ?? []).length > 0 ? [i] : []));
+  const strictIdx = cases.flatMap((c, i) => (c.strict ? [i] : []));
+  const catAcc = (status: RouterGoldenCase["expected"]["status"]) => {
+    const idx = cases.flatMap((c, i) => (c.expected.status === status ? [i] : []));
+    return idx.length === 0 ? 1 : ratio(idx.filter((i) => results[i].status === status).length, idx.length);
   };
-  const strictIndexes = cases.flatMap((input, index) => input.strict ? [index] : []);
-  const selectedCompanions = results.reduce((sum, result) => sum + result.selectedCompanionCount, 0);
-  const usefulCompanions = results.reduce((sum, result) => sum + result.usefulCompanionCount, 0);
-  const selectedSkills = results.reduce((sum, result) => sum + result.selectedSkillCount, 0);
+  const selComp = results.reduce((s, r) => s + r.selectedCompanionCount, 0), usefulComp = results.reduce((s, r) => s + r.usefulCompanionCount, 0);
+  const passed = results.filter((r, i) => r.status === cases[i].expected.status && r.deterministic).length, deterministic = results.every((r) => r.deterministic);
   return {
-    caseCount: cases.length,
-    passed: results.filter((result, index) => result.status === cases[index].expected.status && result.deterministic).length,
-    failed: results.filter((result, index) => result.status !== cases[index].expected.status || !result.deterministic).length,
-    statusAccuracy: Number((results.filter((result, index) => result.status === cases[index].expected.status).length / Math.max(cases.length, 1)).toFixed(3)),
-    primaryAccuracy: Number((preparedIndexes.filter((index) => results[index].primaryDomainId === cases[index].expected.domainIds[0]).length / Math.max(preparedIndexes.length, 1)).toFixed(3)),
-    domainPrecision: Number((domainMatches / Math.max(predictedDomains, 1)).toFixed(3)),
-    domainRecall: Number((domainMatches / Math.max(expectedDomainCount, 1)).toFixed(3)),
-    companionUsefulness: Number((usefulCompanions / Math.max(selectedCompanions, 1)).toFixed(3)),
-    irrelevantSelectionRate: Number(((selectedCompanions - usefulCompanions) / Math.max(selectedCompanions, 1)).toFixed(3)),
-    noMatchCorrectness: Number(categoryAccuracy("no_matching_skills").toFixed(3)),
-    clarificationCorrectness: Number(categoryAccuracy("clarification_required").toFixed(3)),
-    decompositionCorrectness: Number(categoryAccuracy("decomposition_required").toFixed(3)),
-    requiredSkillInclusion,
-    strictEligibilityCorrectness: strictIndexes.length === 0 ? 1 : Number((strictIndexes.filter((index) => results[index].status === cases[index].expected.status).length / strictIndexes.length).toFixed(3)),
-    averageSelectedSkillCount: Number((selectedSkills / Math.max(cases.length, 1)).toFixed(3)),
-    instructionByteCost: results.reduce((sum, result) => sum + result.instructionBytes, 0),
-    routingDeterminism: results.every(({ deterministic }) => deterministic),
-    privacyLeakageCount: results.reduce((sum, result) => sum + result.privacyLeakageCount, 0),
-    deterministic: results.every(({ deterministic }) => deterministic),
+    caseCount: cases.length, passed, failed: cases.length - passed,
+    statusAccuracy: ratio(results.filter((r, i) => r.status === cases[i].expected.status).length, Math.max(cases.length, 1)),
+    primaryAccuracy: ratio(preparedIdx.filter((i) => results[i].primaryDomainId === cases[i].expected.domainIds[0]).length, Math.max(preparedIdx.length, 1)),
+    domainPrecision: ratio(domainMatches, Math.max(predictedDomains, 1)), domainRecall: ratio(domainMatches, Math.max(expectedDomainCount, 1)),
+    companionUsefulness: ratio(usefulComp, Math.max(selComp, 1)), irrelevantSelectionRate: ratio(selComp - usefulComp, Math.max(selComp, 1)),
+    noMatchCorrectness: catAcc("no_matching_skills"), clarificationCorrectness: catAcc("clarification_required"), decompositionCorrectness: catAcc("decomposition_required"),
+    requiredSkillInclusion: declaringReqIdx.length === 0 ? 1 : ratio(declaringReqIdx.filter((i) => (cases[i].expected.requiredSkillIds ?? []).every((id) => results[i].selectedSkillIds.includes(id))).length, declaringReqIdx.length),
+    strictEligibilityCorrectness: strictIdx.length === 0 ? 1 : ratio(strictIdx.filter((i) => results[i].status === cases[i].expected.status).length, strictIdx.length),
+    averageSelectedSkillCount: ratio(results.reduce((s, r) => s + r.selectedSkillCount, 0), Math.max(cases.length, 1)),
+    instructionByteCost: results.reduce((s, r) => s + r.instructionBytes, 0), routingDeterminism: deterministic,
+    privacyLeakageCount: results.reduce((s, r) => s + r.privacyLeakageCount, 0), deterministic,
   };
 };
 
-const sortedEqual = (left: string[], right: string[]) =>
-  canonicalizeJson([...left].sort()) === canonicalizeJson([...right].sort());
+const summarizeNaturalLanguage = (cases: RouterGoldenCase[], results: CaseResult[]) => {
+  const reqSig = cases.flatMap(({ expected }, i) => (expected.requiredSignals ?? []).map((signalId) => ({ i, signalId })));
+  const primary = cases.flatMap(({ expected }, i) => (expected.primarySkillId ? [{ i, skillId: expected.primarySkillId }] : []));
+  const reqComp = cases.flatMap(({ expected }, i) => (expected.requiredCompanionSkillIds ?? []).map((skillId) => ({ i, skillId })));
+  const forbidden = cases.flatMap(({ expected }, i) => (expected.forbiddenSkillIds ?? []).map((skillId) => ({ i, skillId })));
+  const sameDom = cases.flatMap(({ expected }, i) => (expected.status !== "decomposition_required" && expected.domainIds.length === 1 ? [i] : []));
+  const crossDom = cases.flatMap(({ expected }, i) => (expected.status === "decomposition_required" && expected.domainIds.length >= 2 ? [i] : []));
+  const invalid = [
+    ["naturalLanguageSignalRecall", reqSig.length], ["naturalLanguagePrimarySkillAccuracy", primary.length], ["requiredCompanionRecall", reqComp.length],
+    ["forbiddenSelectionRate", forbidden.length], ["sameDomainDecompositionErrors", sameDom.length], ["crossDomainDecompositionCorrectness", crossDom.length],
+  ].filter(([, n]) => n === 0).map(([name]) => name as string);
+  if (invalid.length > 0) throw new Error(`natural-language corpus invalid: zero denominator for ${invalid.join(", ")}`);
 
-const summarizeNaturalLanguage = (cases: RouterGoldenCase[], results: Awaited<ReturnType<typeof evaluateCase>>[]) => {
-  const requiredSignals = cases.flatMap(({ expected }, index) =>
-    (expected.requiredSignals ?? []).map((signalId) => ({ index, signalId })));
-  const primaryCases = cases.flatMap(({ expected }, index) => expected.primarySkillId ? [{ index, skillId: expected.primarySkillId }] : []);
-  const requiredCompanions = cases.flatMap(({ expected }, index) =>
-    (expected.requiredCompanionSkillIds ?? []).map((skillId) => ({ index, skillId })));
-  const forbidden = cases.flatMap(({ expected }, index) =>
-    (expected.forbiddenSkillIds ?? []).map((skillId) => ({ index, skillId })));
-  const sameDomain = cases.flatMap(({ expected }, index) =>
-    expected.status !== "decomposition_required" && expected.domainIds.length === 1 ? [index] : []);
-  const crossDomain = cases.flatMap(({ expected }, index) =>
-    expected.status === "decomposition_required" && expected.domainIds.length >= 2 ? [index] : []);
-  const invalidDenominators = [
-    ["naturalLanguageSignalRecall", requiredSignals.length],
-    ["naturalLanguagePrimarySkillAccuracy", primaryCases.length],
-    ["requiredCompanionRecall", requiredCompanions.length],
-    ["forbiddenSelectionRate", forbidden.length],
-    ["sameDomainDecompositionErrors", sameDomain.length],
-    ["crossDomainDecompositionCorrectness", crossDomain.length],
-  ].filter(([, count]) => count === 0).map(([name]) => name as string);
-  if (invalidDenominators.length > 0) throw new Error(`natural-language corpus invalid: zero denominator for ${invalidDenominators.join(", ")}`);
-
-  const companionExpectationIndexes = new Set(cases.flatMap(({ expected }, index) =>
-    expected.requiredCompanionSkillIds !== undefined || expected.allowedOptionalSkillIds !== undefined ? [index] : []));
-  const allSelectedCompanions = results.flatMap(({ selectedCompanionIds }, index) => companionExpectationIndexes.has(index)
-    ? (selectedCompanionIds ?? []).map((skillId) => ({ index, skillId }))
-    : []);
-  const falsePositiveCompanions = allSelectedCompanions.filter(({ index, skillId }) => {
-    const allowed = new Set([
-      ...(cases[index].expected.requiredCompanionSkillIds ?? []),
-      ...(cases[index].expected.allowedOptionalSkillIds ?? []),
-    ]);
-    return !allowed.has(skillId);
-  });
-  const ratio = (numerator: number, denominator: number) => Number((numerator / denominator).toFixed(3));
+  const compIdx = new Set(cases.flatMap(({ expected }, i) => (expected.requiredCompanionSkillIds !== undefined || expected.allowedOptionalSkillIds !== undefined ? [i] : [])));
+  const allComp = results.flatMap((r, i) => (compIdx.has(i) ? r.selectedCompanionIds.map((skillId) => ({ i, skillId })) : []));
+  const fpComp = allComp.filter(({ i, skillId }) => !new Set([...(cases[i].expected.requiredCompanionSkillIds ?? []), ...(cases[i].expected.allowedOptionalSkillIds ?? [])]).has(skillId));
   return {
-    naturalLanguageSignalRecall: ratio(requiredSignals.filter(({ index, signalId }) => ((results[index]?.signalIds ?? []) as string[]).includes(signalId)).length, requiredSignals.length),
-    naturalLanguagePrimarySkillAccuracy: ratio(primaryCases.filter(({ index, skillId }) => results[index].status === "prepared" && results[index].primarySkillId === skillId).length, primaryCases.length),
-    requiredCompanionRecall: ratio(requiredCompanions.filter(({ index, skillId }) => ((results[index]?.selectedCompanionIds ?? []) as string[]).includes(skillId)).length, requiredCompanions.length),
-    forbiddenSelectionRate: ratio(forbidden.filter(({ index, skillId }) => ((results[index]?.selectedSkillIds ?? []) as string[]).includes(skillId)).length, forbidden.length),
-    falsePositiveCompanionRate: allSelectedCompanions.length === 0 ? 0 : ratio(falsePositiveCompanions.length, allSelectedCompanions.length),
-    sameDomainDecompositionErrors: sameDomain.filter((index) => results[index].status === "decomposition_required").length,
-    crossDomainDecompositionCorrectness: ratio(crossDomain.filter((index) =>
-      results[index].status === "decomposition_required" &&
-      sortedEqual(results[index].domainIds, cases[index].expected.domainIds) &&
-      results[index].decomposedGoals.length === cases[index].expected.domainIds.length &&
-      results[index].decomposedGoals.every((goal) => goal.trim().length > 0)
-    ).length, crossDomain.length),
+    naturalLanguageSignalRecall: ratio(reqSig.filter(({ i, signalId }) => results[i].signalIds.includes(signalId)).length, reqSig.length),
+    naturalLanguagePrimarySkillAccuracy: ratio(primary.filter(({ i, skillId }) => results[i].status === "prepared" && results[i].primarySkillId === skillId).length, primary.length),
+    requiredCompanionRecall: ratio(reqComp.filter(({ i, skillId }) => results[i].selectedCompanionIds.includes(skillId)).length, reqComp.length),
+    forbiddenSelectionRate: ratio(forbidden.filter(({ i, skillId }) => results[i].selectedSkillIds.includes(skillId)).length, forbidden.length),
+    falsePositiveCompanionRate: allComp.length === 0 ? 0 : ratio(fpComp.length, allComp.length),
+    sameDomainDecompositionErrors: sameDom.filter((i) => results[i].status === "decomposition_required").length,
+    crossDomainDecompositionCorrectness: ratio(crossDom.filter((i) =>
+      results[i].status === "decomposition_required" && sortedEqual(results[i].domainIds, cases[i].expected.domainIds) &&
+      results[i].decomposedGoals.length === cases[i].expected.domainIds.length && results[i].decomposedGoals.every((g) => g.trim().length > 0),
+    ).length, crossDom.length),
   };
 };
 
-const deterministicRouterGatePassed = (
-  metrics: ReturnType<typeof summarize>,
-  naturalLanguageMetrics: ReturnType<typeof summarizeNaturalLanguage>,
-) => (
-  metrics.failed === 0 &&
-  metrics.statusAccuracy >= routerEvalThresholds.statusAccuracy &&
-  metrics.primaryAccuracy >= routerEvalThresholds.primaryAccuracy &&
-  metrics.domainPrecision >= routerEvalThresholds.domainPrecision &&
-  metrics.domainRecall >= routerEvalThresholds.domainRecall &&
-  metrics.companionUsefulness >= routerEvalThresholds.companionUsefulness &&
-  metrics.irrelevantSelectionRate <= routerEvalThresholds.irrelevantSelectionRate &&
-  metrics.noMatchCorrectness >= routerEvalThresholds.noMatchCorrectness &&
-  metrics.clarificationCorrectness >= routerEvalThresholds.clarificationCorrectness &&
-  metrics.decompositionCorrectness >= routerEvalThresholds.decompositionCorrectness &&
-  metrics.strictEligibilityCorrectness >= routerEvalThresholds.strictEligibilityCorrectness &&
-  metrics.requiredSkillInclusion >= routerEvalThresholds.requiredSkillInclusion &&
-  naturalLanguageMetrics.naturalLanguageSignalRecall >= routerEvalThresholds.naturalLanguageSignalRecall &&
-  naturalLanguageMetrics.naturalLanguagePrimarySkillAccuracy >= routerEvalThresholds.naturalLanguagePrimarySkillAccuracy &&
-  naturalLanguageMetrics.requiredCompanionRecall >= routerEvalThresholds.requiredCompanionRecall &&
-  naturalLanguageMetrics.forbiddenSelectionRate <= routerEvalThresholds.forbiddenSelectionRate &&
-  naturalLanguageMetrics.falsePositiveCompanionRate <= routerEvalThresholds.falsePositiveCompanionRate &&
-  naturalLanguageMetrics.sameDomainDecompositionErrors <= routerEvalThresholds.sameDomainDecompositionErrors &&
-  naturalLanguageMetrics.crossDomainDecompositionCorrectness >= routerEvalThresholds.crossDomainDecompositionCorrectness &&
-  metrics.privacyLeakageCount <= routerEvalThresholds.privacyLeakageCount &&
-  metrics.deterministic === routerEvalThresholds.deterministic
-);
+const deterministicRouterGatePassed = (m: ReturnType<typeof summarize>, nl: ReturnType<typeof summarizeNaturalLanguage>) => {
+  const t = routerEvalThresholds;
+  return (
+    m.failed === 0 && m.statusAccuracy >= t.statusAccuracy && m.primaryAccuracy >= t.primaryAccuracy && m.domainPrecision >= t.domainPrecision &&
+    m.domainRecall >= t.domainRecall && m.companionUsefulness >= t.companionUsefulness && m.irrelevantSelectionRate <= t.irrelevantSelectionRate &&
+    m.noMatchCorrectness >= t.noMatchCorrectness && m.clarificationCorrectness >= t.clarificationCorrectness && m.decompositionCorrectness >= t.decompositionCorrectness &&
+    m.strictEligibilityCorrectness >= t.strictEligibilityCorrectness && m.requiredSkillInclusion >= t.requiredSkillInclusion &&
+    nl.naturalLanguageSignalRecall >= t.naturalLanguageSignalRecall && nl.naturalLanguagePrimarySkillAccuracy >= t.naturalLanguagePrimarySkillAccuracy &&
+    nl.requiredCompanionRecall >= t.requiredCompanionRecall && nl.forbiddenSelectionRate <= t.forbiddenSelectionRate && nl.falsePositiveCompanionRate <= t.falsePositiveCompanionRate &&
+    nl.sameDomainDecompositionErrors <= t.sameDomainDecompositionErrors && nl.crossDomainDecompositionCorrectness >= t.crossDomainDecompositionCorrectness &&
+    m.privacyLeakageCount <= t.privacyLeakageCount && m.deterministic === t.deterministic
+  );
+};
 
-export const evaluateRouterFixtures = async (
-  root = process.cwd(),
-  options: { includeQuarantine?: boolean } = {},
-) => {
-  const cases = await loadRouterGoldenCases(path.join(root, "tests", "fixtures", "router-cases.json"));
-  // Corpus metadata facts (synthetic pack and skill counts, fixture domain ids)
-  // also come from the loader: a replace-mode world over the fixture packs. The
-  // eval never loads packs, metadata, or routing context on its own.
-  const syntheticWorld = await loadRoutingWorld({
-    registry: { kind: "replace", root: path.join(root, "tests", "fixtures", "router-packs") },
-    projectRoot: root,
-    targetAgent: "codex",
-    skillInputs: {},
-    installed: [],
-  });
-  const results = await Promise.all(cases.map((input) => evaluateCase(root, input)));
+export const evaluateRouterFixtures = async (root = process.cwd(), options: { includeQuarantine?: boolean } = {}) => {
   void options.includeQuarantine;
-  const quarantineCases = await loadRouterGoldenCases(path.join(root, "tests", "fixtures", "router-paraphrase-cases.json"));
-  const quarantineResults = await Promise.all(quarantineCases.map((input) => evaluateCase(root, input)));
+  const [cases, quarantineCases, syntheticWorld] = await Promise.all([
+    loadRouterGoldenCases(path.join(root, "tests", "fixtures", "router-cases.json")),
+    loadRouterGoldenCases(path.join(root, "tests", "fixtures", "router-paraphrase-cases.json")),
+    loadRoutingWorld({ registry: { kind: "replace", root: path.join(root, "tests", "fixtures", "router-packs") }, projectRoot: root, targetAgent: "codex", skillInputs: {}, installed: [] }),
+  ]);
+  const [results, quarantineResults] = await Promise.all([Promise.all(cases.map((c) => evaluateCase(root, c))), Promise.all(quarantineCases.map((c) => evaluateCase(root, c)))]);
   const naturalLanguageMetrics = summarizeNaturalLanguage(quarantineCases, quarantineResults);
   const metrics = summarize([...cases, ...quarantineCases], [...results, ...quarantineResults]);
-  const shippedIndexes = cases.flatMap((input, index) => input.registry === "bundled" ? [index] : []);
-  const syntheticIndexes = cases.flatMap((input, index) => input.registry === "test-fixture" ? [index] : []);
-  const modelAssisted = await evaluateModelAssistedRouter(root, {
-    deterministicCorpusRegression: deterministicRouterGatePassed(metrics, naturalLanguageMetrics),
-  });
+  const shippedIdx = cases.flatMap((c, i) => (c.registry === "bundled" ? [i] : [])), syntheticIdx = cases.flatMap((c, i) => (c.registry === "test-fixture" ? [i] : []));
+  const modelAssisted = await evaluateModelAssistedRouter(root, { deterministicCorpusRegression: deterministicRouterGatePassed(metrics, naturalLanguageMetrics) });
   return {
-    schemaVersion: "router-eval/1.0" as const,
-    caseCount: cases.length + quarantineCases.length,
-    syntheticPackCount: syntheticWorld.domains.length,
-    syntheticSkillCount: syntheticWorld.skills.length,
-    caseIds: [...cases, ...quarantineCases].map(({ id }) => id),
-    domainIds: syntheticWorld.domains.map(({ id }) => id),
-    routingDate: routerEvalRoutingDate,
-    thresholds: routerEvalThresholds,
-    metrics,
+    schemaVersion: "router-eval/1.0" as const, caseCount: cases.length + quarantineCases.length,
+    syntheticPackCount: syntheticWorld.domains.length, syntheticSkillCount: syntheticWorld.skills.length,
+    caseIds: [...cases, ...quarantineCases].map((c) => c.id), domainIds: syntheticWorld.domains.map((d) => d.id),
+    routingDate: routerEvalRoutingDate, thresholds: routerEvalThresholds, metrics,
     suites: {
-      shipped: summarize(shippedIndexes.map((index) => cases[index]), shippedIndexes.map((index) => results[index])),
-      synthetic: summarize(syntheticIndexes.map((index) => cases[index]), syntheticIndexes.map((index) => results[index])),
+      shipped: summarize(shippedIdx.map((i) => cases[i]), shippedIdx.map((i) => results[i])),
+      synthetic: summarize(syntheticIdx.map((i) => cases[i]), syntheticIdx.map((i) => results[i])),
       naturalLanguage: {
-        gated: true,
-        caseIds: quarantineCases.map(({ id }) => id),
-        metrics: { ...summarize(quarantineCases, quarantineResults), ...naturalLanguageMetrics },
-        results: quarantineCases.map((input, index) => ({
-          id: input.id,
-          expected: input.expected.status,
-          actual: quarantineResults[index].status,
-          passed: quarantineResults[index].status === input.expected.status && quarantineResults[index].deterministic,
-          signalIds: quarantineResults[index].signalIds,
-          primarySkillId: quarantineResults[index].primarySkillId,
-          selectedCompanionIds: quarantineResults[index].selectedCompanionIds,
-          domainIds: quarantineResults[index].domainIds,
-          decomposedGoals: quarantineResults[index].decomposedGoals,
-          primaryExclusionReasons: Object.fromEntries(Object.keys(input.expected.requiredPrimaryExclusionReasons ?? {}).map((skillId) => [
-            skillId,
-            (quarantineResults[index]?.primaryExclusionReasons as Record<string, string[]> | undefined)?.[skillId] ?? [],
-          ])),
+        gated: true, caseIds: quarantineCases.map((c) => c.id), metrics: { ...summarize(quarantineCases, quarantineResults), ...naturalLanguageMetrics },
+        results: quarantineCases.map((input, i) => ({
+          id: input.id, expected: input.expected.status, actual: quarantineResults[i].status,
+          passed: quarantineResults[i].status === input.expected.status && quarantineResults[i].deterministic,
+          signalIds: quarantineResults[i].signalIds, primarySkillId: quarantineResults[i].primarySkillId,
+          selectedCompanionIds: quarantineResults[i].selectedCompanionIds, domainIds: quarantineResults[i].domainIds,
+          decomposedGoals: quarantineResults[i].decomposedGoals,
+          primaryExclusionReasons: Object.fromEntries(Object.keys(input.expected.requiredPrimaryExclusionReasons ?? {}).map((id) => [id, quarantineResults[i].primaryExclusionReasons[id] ?? []])),
         })),
       },
       modelAssisted: modelAssisted.benchmark,
     },
-    modelAssisted,
-    promotion: modelAssisted.promotion,
-    results: cases.map((input, index) => ({
-      id: input.id,
-      expected: input.expected.status,
-      actual: results[index].status,
-      passed: results[index].status === input.expected.status && results[index].deterministic,
-      domainIds: results[index].domainIds,
-    })),
+    modelAssisted, promotion: modelAssisted.promotion,
+    results: cases.map((input, i) => ({ id: input.id, expected: input.expected.status, actual: results[i].status, passed: results[i].status === input.expected.status && results[i].deterministic, domainIds: results[i].domainIds })),
   };
 };
 
-const isMain = process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
-if (isMain) {
+if (process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const args = process.argv.slice(2).filter((arg) => arg !== "--");
   const unknown = args.find((arg) => arg !== "--include-quarantine");
   if (unknown) throw new Error(`Unknown router eval option: ${unknown}`);
   const report = await evaluateRouterFixtures(process.cwd(), { includeQuarantine: args.includes("--include-quarantine") });
   console.log(JSON.stringify(report, null, 2));
-  if (!deterministicRouterGatePassed(report.metrics, report.suites.naturalLanguage.metrics) || report.promotion.verdict !== "promotable") {
-    process.exitCode = 1;
-  }
+  if (!deterministicRouterGatePassed(report.metrics, report.suites.naturalLanguage.metrics) || report.promotion.verdict !== "promotable") process.exitCode = 1;
 }

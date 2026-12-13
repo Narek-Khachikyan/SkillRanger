@@ -1,176 +1,135 @@
 import { lstatSync, readFileSync } from "node:fs";
-import { isCompleteVisualOperationalEvidence, isSuccessfulVisualBenchmarkExecution, visualBenchmarkExecutionFailureReason } from "./operational.ts";
+import { digestPattern, exactKeys, isCompleteVisualOperationalEvidence, isRecord, isSuccessfulVisualBenchmarkExecution, visualBenchmarkExecutionFailureReason } from "./operational.ts";
 import { loadVisualBenchmarkSuiteSync, validateVisualBenchmarkSuite, visualCriteria } from "./suite.ts";
 import { assertVisualBenchmarkEvidence } from "./evidence.ts";
 import { assertPublicReviewScreenshotBindings, canonicalJson, computeVisualBenchmarkResultDigest, computeVisualBlindReviewPackageDigest, isOpaqueReviewLabel, validateHumanReview, type VisualBlindReviewMapping, type VisualBlindReviewPackage } from "./review.ts";
 import { validateVisualBenchmarkPlan } from "./runner.ts";
 import type { VisualBenchmarkMetricSet, VisualBenchmarkPlan, VisualBenchmarkPlanEntry, VisualBenchmarkReport, VisualBenchmarkRunResult, VisualBenchmarkSuite, VisualCandidateMetricSet, VisualHumanReview, VisualPromotionVerdict } from "./types.ts";
 
-export const mean = (values: number[]) => values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : 0;
-export const median = (values: number[]) => { if (!values.length) return 0; const sorted = [...values].sort((a, b) => a - b); const middle = Math.floor(sorted.length / 2); return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2; };
-export const populationVariance = (values: number[]) => { const average = mean(values); return mean(values.map((value) => (value - average) ** 2)); };
-const exactKeys = (value: Record<string, unknown>, keys: string[]) => {
-  const actual = Object.keys(value).sort(); const expected = [...keys].sort();
-  return actual.length === expected.length && actual.every((key, index) => key === expected[index]);
+export const mean = (values: number[]) => (values.length ? values.reduce((s, v) => s + v, 0) / values.length : 0);
+export const median = (values: number[]) => {
+  if (!values.length) return 0;
+  const s = [...values].sort((a, b) => a - b), m = Math.floor(s.length / 2);
+  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
 };
-const pathIsUnsafe = (value: string) => value.startsWith("/") || value.split(/[\\/]/).includes("..");
-const digestPattern = /^[a-f0-9]{64}$/;
+export const populationVariance = (values: number[]) => { const avg = mean(values); return mean(values.map((v) => (v - avg) ** 2)); };
+
+const pathIsUnsafe = (v: string) => v.startsWith("/") || v.split(/[\\/]/).includes("..");
 const checkedInFrozenSuite = loadVisualBenchmarkSuiteSync();
 const planIdentityFields = ["runId", "briefId", "recipeId", "capabilityCandidateId", "modelId", "commandProfile", "commandProfileDigest", "arm", "repetition", "prompt", "fixture", "route"] as const satisfies readonly (keyof VisualBenchmarkPlanEntry)[];
+const nonEmptyStr = (v: unknown): v is string => typeof v === "string" && v.length > 0;
+
 const assertPlanMatchesFrozenSuite = (suite: VisualBenchmarkSuite, plan: VisualBenchmarkPlan) => {
-  const suiteIssues = validateVisualBenchmarkSuite(suite);
-  if (suiteIssues.length > 0) throw new Error(`invalid frozen visual benchmark suite: ${suiteIssues.join("; ")}`);
-  if (canonicalJson(suite) !== canonicalJson(checkedInFrozenSuite)) {
-    throw new Error("visual benchmark suite does not match the checked-in frozen suite");
-  }
-  if (plan.benchmarkVersion !== suite.version
-    || plan.skillRangerVersion !== suite.skillRangerVersion
-    || plan.skillRangerChecksum !== suite.skillRangerChecksum) {
-    throw new Error("benchmark plan does not match frozen suite identity");
-  }
-  const briefs = new Map(suite.briefs.map((brief) => [brief.id, brief]));
-  for (const entry of plan.entries) {
-    const brief = briefs.get(entry.briefId);
-    if (!brief || entry.recipeId !== brief.recipeId || entry.prompt !== brief.prompt
-      || entry.fixture !== brief.fixture || entry.route !== brief.route) {
-      throw new Error(`benchmark plan does not match frozen suite brief: ${entry.briefId}`);
-    }
+  const issues = validateVisualBenchmarkSuite(suite);
+  if (issues.length > 0) throw new Error(`invalid frozen visual benchmark suite: ${issues.join("; ")}`);
+  if (canonicalJson(suite) !== canonicalJson(checkedInFrozenSuite)) throw new Error("visual benchmark suite does not match the checked-in frozen suite");
+  if (plan.benchmarkVersion !== suite.version || plan.skillRangerVersion !== suite.skillRangerVersion || plan.skillRangerChecksum !== suite.skillRangerChecksum) throw new Error("benchmark plan does not match frozen suite identity");
+  const briefs = new Map(suite.briefs.map((b) => [b.id, b]));
+  for (const e of plan.entries) {
+    const b = briefs.get(e.briefId);
+    if (!b || e.recipeId !== b.recipeId || e.prompt !== b.prompt || e.fixture !== b.fixture || e.route !== b.route) throw new Error(`benchmark plan does not match frozen suite brief: ${e.briefId}`);
   }
 };
+
 const assertResultsMatchFrozenPlan = (plan: VisualBenchmarkPlan, results: VisualBenchmarkRunResult[]) => {
   validateVisualBenchmarkPlan(plan);
   if (results.length !== plan.entries.length) throw new Error("aggregate results must cover every frozen plan slot exactly once");
-  const resultsByRunId = new Map(results.map((result) => [result.runId, result]));
-  if (resultsByRunId.size !== results.length) throw new Error("aggregate results contain duplicate run ids");
-  for (const entry of plan.entries) {
-    const result = resultsByRunId.get(entry.runId);
-    if (!result || planIdentityFields.some((field) => result[field] !== entry[field])
-      || result.benchmarkVersion !== plan.benchmarkVersion
-      || result.skillRangerVersion !== plan.skillRangerVersion
-      || result.skillRangerChecksum !== plan.skillRangerChecksum) {
-      throw new Error(`benchmark result does not match frozen plan: ${entry.runId}`);
-    }
+  const byRunId = new Map(results.map((r) => [r.runId, r]));
+  if (byRunId.size !== results.length) throw new Error("aggregate results contain duplicate run ids");
+  for (const e of plan.entries) {
+    const r = byRunId.get(e.runId);
+    if (!r || planIdentityFields.some((f) => r[f] !== e[f]) || r.benchmarkVersion !== plan.benchmarkVersion || r.skillRangerVersion !== plan.skillRangerVersion || r.skillRangerChecksum !== plan.skillRangerChecksum) throw new Error(`benchmark result does not match frozen plan: ${e.runId}`);
   }
 };
+
 const assertImmutableResults = (results: VisualBenchmarkRunResult[]) => {
-  for (const result of results) {
-    assertVisualBenchmarkEvidence(result);
-    if (typeof result.resultPath !== "string" || !result.resultPath) throw new Error(`immutable benchmark result path missing for ${result.runId}`);
-    const info = lstatSync(result.resultPath, { throwIfNoEntry: false });
-    if (!info?.isFile() || info.isSymbolicLink() || info.size === 0) throw new Error(`immutable benchmark result missing for ${result.runId}`);
+  for (const r of results) {
+    assertVisualBenchmarkEvidence(r);
+    if (!nonEmptyStr(r.resultPath)) throw new Error(`immutable benchmark result path missing for ${r.runId}`);
+    const info = lstatSync(r.resultPath, { throwIfNoEntry: false });
+    if (!info?.isFile() || info.isSymbolicLink() || info.size === 0) throw new Error(`immutable benchmark result missing for ${r.runId}`);
     let persisted: unknown;
-    try {
-      persisted = JSON.parse(readFileSync(result.resultPath, "utf8"));
-    } catch {
-      throw new Error(`immutable benchmark result unreadable for ${result.runId}`);
-    }
-    if (canonicalJson(persisted) !== canonicalJson(result)) throw new Error(`immutable benchmark result mismatch for ${result.runId}`);
+    try { persisted = JSON.parse(readFileSync(r.resultPath, "utf8")); } catch { throw new Error(`immutable benchmark result unreadable for ${r.runId}`); }
+    if (canonicalJson(persisted) !== canonicalJson(r)) throw new Error(`immutable benchmark result mismatch for ${r.runId}`);
   }
 };
 
 type ScoredRun = { result: VisualBenchmarkRunResult; vector: number[]; quality: number; catastrophic: boolean };
 type PreferenceCounts = { candidateWins: number; comparatorWins: number; ties: number; abstentions: number };
-const emptyPreferenceCounts = (): PreferenceCounts => ({ candidateWins: 0, comparatorWins: 0, ties: 0, abstentions: 0 });
-const decisiveComparisons = (counts: PreferenceCounts) => counts.candidateWins + counts.comparatorWins;
-const preferenceShare = (counts: PreferenceCounts) => {
-  const decisive = decisiveComparisons(counts);
-  return decisive === 0 ? 0 : counts.candidateWins / decisive;
-};
+const emptyPref = (): PreferenceCounts => ({ candidateWins: 0, comparatorWins: 0, ties: 0, abstentions: 0 });
+const decisiveCount = (c: PreferenceCounts) => c.candidateWins + c.comparatorWins;
+const prefShare = (c: PreferenceCounts) => { const d = decisiveCount(c); return d === 0 ? 0 : c.candidateWins / d; };
+
 const metricSet = (records: ScoredRun[], preferenceShare = 0): VisualBenchmarkMetricSet => {
-  const qualities = records.map(({ quality }) => quality);
-  const groups = new Map<string, number[]>();
-  const vectors = new Map<string, number[][]>();
-  for (const record of records) {
-    const key = `${record.result.briefId}::${record.result.capabilityCandidateId}::${record.result.arm}`;
-    groups.set(key, [...(groups.get(key) ?? []), record.quality]);
-    vectors.set(key, [...(vectors.get(key) ?? []), record.vector]);
+  const qualities = records.map((r) => r.quality), groups = new Map<string, number[]>(), vectors = new Map<string, number[][]>();
+  for (const rec of records) {
+    const k = `${rec.result.briefId}::${rec.result.capabilityCandidateId}::${rec.result.arm}`;
+    groups.set(k, [...(groups.get(k) ?? []), rec.quality]);
+    vectors.set(k, [...(vectors.get(k) ?? []), rec.vector]);
   }
-  const divergences = [...vectors.values()].filter((value) => value.length === 2).map((value) =>
-    Math.sqrt(value[0].reduce((sum, score, index) => sum + (score - value[1][index]) ** 2, 0)) / Math.sqrt(10 * 16));
+  const divergences = [...vectors.values()].filter((v) => v.length === 2).map((v) => Math.sqrt(v[0].reduce((s, x, i) => s + (x - v[1][i]) ** 2, 0)) / Math.sqrt(160));
   return {
-    runSlots: new Set(records.map(({ result }) => result.runId)).size,
-    sampleCount: records.length,
-    meanQuality: mean(qualities),
-    medianQuality: median(qualities),
-    pairwiseSkillRangerPreferenceShare: preferenceShare,
-    withinConditionVariance: mean([...groups.values()].filter((value) => value.length === 2).map(populationVariance)),
+    runSlots: new Set(records.map((r) => r.result.runId)).size, sampleCount: records.length,
+    meanQuality: mean(qualities), medianQuality: median(qualities), pairwiseSkillRangerPreferenceShare: preferenceShare,
+    withinConditionVariance: mean([...groups.values()].filter((v) => v.length === 2).map(populationVariance)),
     repeatDesignAxisDivergence: mean(divergences),
-    catastrophicFailureRate: mean(records.map(({ catastrophic }) => catastrophic ? 1 : 0)),
-    hardGateFailureRate: mean(records.map(({ result }) => result.hardGateFailed === true ? 1 : 0)),
-    meanRepairIterations: mean(records.map(({ result }) => result.repairIterations as number)),
-    verificationSuccessRate: mean(records.map(({ result }) => result.verificationOutcome === "verified" && isSuccessfulVisualBenchmarkExecution(result) ? 1 : 0)),
-    falseCompletionRate: mean(records.filter(({ result }) => result.completionClaimed === true).map(({ result }) => result.verificationOutcome !== "verified" || !isSuccessfulVisualBenchmarkExecution(result) ? 1 : 0)),
+    catastrophicFailureRate: mean(records.map((r) => (r.catastrophic ? 1 : 0))),
+    hardGateFailureRate: mean(records.map((r) => (r.result.hardGateFailed === true ? 1 : 0))),
+    meanRepairIterations: mean(records.map((r) => r.result.repairIterations as number)),
+    verificationSuccessRate: mean(records.map((r) => (r.result.verificationOutcome === "verified" && isSuccessfulVisualBenchmarkExecution(r.result) ? 1 : 0))),
+    falseCompletionRate: mean(records.filter((r) => r.result.completionClaimed === true).map((r) => (r.result.verificationOutcome !== "verified" || !isSuccessfulVisualBenchmarkExecution(r.result) ? 1 : 0))),
   };
 };
 
+const validSide = (s: unknown, d: unknown) =>
+  Array.isArray(s) && s.length > 0 && s.every((x) => nonEmptyStr(x) && !pathIsUnsafe(x)) &&
+  Array.isArray(d) && d.length === s.length && d.every((x) => typeof x === "string" && digestPattern.test(x));
+
 const assertPublishedContracts = (input: { suite: VisualBenchmarkSuite; plan: VisualBenchmarkPlan; results: VisualBenchmarkRunResult[]; reviewPackage: VisualBlindReviewPackage; privateMapping: VisualBlindReviewMapping; publicReviewDir: string }) => {
-  if (!input.reviewPackage || typeof input.reviewPackage !== "object" || Array.isArray(input.reviewPackage)
-    || !exactKeys(input.reviewPackage as unknown as Record<string, unknown>, ["schemaVersion", "benchmarkVersion", "reviewPackageDigest", "criteria", "pairs"])
-    || !input.privateMapping || typeof input.privateMapping !== "object" || Array.isArray(input.privateMapping)
-    || !exactKeys(input.privateMapping as unknown as Record<string, unknown>, ["schemaVersion", "benchmarkVersion", "pairs"])) throw new Error("invalid blind review top-level contract");
-  if (!Array.isArray(input.reviewPackage.criteria) || !Array.isArray(input.reviewPackage.pairs) || !Array.isArray(input.privateMapping.pairs)) throw new Error("invalid blind review arrays");
-  if (input.reviewPackage.schemaVersion !== "1.0" || input.privateMapping.schemaVersion !== "1.0") throw new Error("invalid blind review schemaVersion");
-  if (typeof input.reviewPackage.reviewPackageDigest !== "string" || !digestPattern.test(input.reviewPackage.reviewPackageDigest)
-    || input.reviewPackage.reviewPackageDigest !== computeVisualBlindReviewPackageDigest(input.reviewPackage)) throw new Error("invalid public review package digest");
-  if (input.reviewPackage.benchmarkVersion !== input.privateMapping.benchmarkVersion) throw new Error("blind review benchmarkVersion mismatch");
+  const { reviewPackage: pkg, privateMapping: map } = input;
+  if (!isRecord(pkg) || !exactKeys(pkg, ["schemaVersion", "benchmarkVersion", "reviewPackageDigest", "criteria", "pairs"]) || !isRecord(map) || !exactKeys(map, ["schemaVersion", "benchmarkVersion", "pairs"])) throw new Error("invalid blind review top-level contract");
+  if (!Array.isArray(pkg.criteria) || !Array.isArray(pkg.pairs) || !Array.isArray(map.pairs)) throw new Error("invalid blind review arrays");
+  if (pkg.schemaVersion !== "1.0" || map.schemaVersion !== "1.0") throw new Error("invalid blind review schemaVersion");
+  if (typeof pkg.reviewPackageDigest !== "string" || !digestPattern.test(pkg.reviewPackageDigest) || pkg.reviewPackageDigest !== computeVisualBlindReviewPackageDigest(pkg)) throw new Error("invalid public review package digest");
+  if (pkg.benchmarkVersion !== map.benchmarkVersion) throw new Error("blind review benchmarkVersion mismatch");
   assertPlanMatchesFrozenSuite(input.suite, input.plan);
   assertResultsMatchFrozenPlan(input.plan, input.results);
-  if (input.plan.benchmarkVersion !== input.reviewPackage.benchmarkVersion) throw new Error("benchmark plan identity does not match public review package");
-  if (input.results.length !== 96 || input.reviewPackage.pairs.length !== 48 || input.privateMapping.pairs.length !== 48) throw new Error("aggregate requires 96 results and 48 complete pairs");
-  for (const result of input.results) {
-    if (result.operationalEvidence !== "complete" || !isCompleteVisualOperationalEvidence(result)) throw new Error(`incomplete operational evidence for ${result.runId}`);
-  }
+  if (input.plan.benchmarkVersion !== pkg.benchmarkVersion) throw new Error("benchmark plan identity does not match public review package");
+  if (input.results.length !== 96 || pkg.pairs.length !== 48 || map.pairs.length !== 48) throw new Error("aggregate requires 96 results and 48 complete pairs");
+  for (const r of input.results) if (r.operationalEvidence !== "complete" || !isCompleteVisualOperationalEvidence(r)) throw new Error(`incomplete operational evidence for ${r.runId}`);
   assertImmutableResults(input.results);
+
   const labels = new Set<string>();
-  for (const pair of input.reviewPackage.pairs) {
-    if (!pair || typeof pair !== "object" || !exactKeys(pair as unknown as Record<string, unknown>, ["pairId", "labelA", "labelB", "screenshotsA", "screenshotsB", "screenshotDigestsA", "screenshotDigestsB"])
-      || typeof pair.pairId !== "string" || !pair.pairId || typeof pair.labelA !== "string" || !pair.labelA
-      || typeof pair.labelB !== "string" || !pair.labelB || !Array.isArray(pair.screenshotsA) || !pair.screenshotsA.length
-      || !pair.screenshotsA.every((item) => typeof item === "string" && item.length > 0 && !pathIsUnsafe(item))
-      || !Array.isArray(pair.screenshotsB) || !pair.screenshotsB.length
-      || !pair.screenshotsB.every((item) => typeof item === "string" && item.length > 0 && !pathIsUnsafe(item))
-      || !Array.isArray(pair.screenshotDigestsA) || pair.screenshotDigestsA.length !== pair.screenshotsA.length
-      || !pair.screenshotDigestsA.every((item) => typeof item === "string" && digestPattern.test(item))
-      || !Array.isArray(pair.screenshotDigestsB) || pair.screenshotDigestsB.length !== pair.screenshotsB.length
-      || !pair.screenshotDigestsB.every((item) => typeof item === "string" && digestPattern.test(item))) throw new Error("invalid public review pair contract");
-    if (labels.has(pair.labelA) || labels.has(pair.labelB) || pair.labelA === pair.labelB) throw new Error("duplicate public review label");
-    labels.add(pair.labelA); labels.add(pair.labelB);
+  for (const p of pkg.pairs) {
+    if (!isRecord(p) || !exactKeys(p, ["pairId", "labelA", "labelB", "screenshotsA", "screenshotsB", "screenshotDigestsA", "screenshotDigestsB"]) || !nonEmptyStr(p.pairId) || !nonEmptyStr(p.labelA) || !nonEmptyStr(p.labelB) || !validSide(p.screenshotsA, p.screenshotDigestsA) || !validSide(p.screenshotsB, p.screenshotDigestsB)) throw new Error("invalid public review pair contract");
+    if (labels.has(p.labelA) || labels.has(p.labelB) || p.labelA === p.labelB) throw new Error("duplicate public review label");
+    labels.add(p.labelA); labels.add(p.labelB);
   }
-  for (const pair of input.privateMapping.pairs) {
-    if (!pair || typeof pair !== "object" || !exactKeys(pair as unknown as Record<string, unknown>, ["pairId", "A", "B"])
-      || typeof pair.pairId !== "string" || !pair.pairId) throw new Error("invalid private mapping pair contract");
+  for (const p of map.pairs) {
+    if (!isRecord(p) || !exactKeys(p, ["pairId", "A", "B"]) || !nonEmptyStr(p.pairId)) throw new Error("invalid private mapping pair contract");
     for (const side of ["A", "B"] as const) {
-      const entry = pair[side];
-      if (!entry || typeof entry !== "object" || !exactKeys(entry as unknown as Record<string, unknown>, ["label", "runId", "arm", "modelId", "resultDigest", "sourceArtifactPaths"])
-        || typeof entry.label !== "string" || !entry.label || typeof entry.runId !== "string" || !entry.runId
-        || !["with-skillranger", "without-skillranger"].includes(entry.arm) || typeof entry.modelId !== "string" || !entry.modelId
-        || typeof entry.resultDigest !== "string" || !digestPattern.test(entry.resultDigest)
-        || !Array.isArray(entry.sourceArtifactPaths) || !entry.sourceArtifactPaths.every((item) => typeof item === "string")) throw new Error("invalid private mapping entry contract");
+      const e = p[side];
+      if (!isRecord(e) || !exactKeys(e, ["label", "runId", "arm", "modelId", "resultDigest", "sourceArtifactPaths"]) || !nonEmptyStr(e.label) || !nonEmptyStr(e.runId) || !["with-skillranger", "without-skillranger"].includes(e.arm) || !nonEmptyStr(e.modelId) || typeof e.resultDigest !== "string" || !digestPattern.test(e.resultDigest) || !Array.isArray(e.sourceArtifactPaths) || !e.sourceArtifactPaths.every((x) => typeof x === "string")) throw new Error("invalid private mapping entry contract");
     }
   }
-  if (input.reviewPackage.criteria.length !== visualCriteria.length || input.reviewPackage.criteria.some((criterion, index) => criterion !== visualCriteria[index])) throw new Error("public review criteria mismatch");
-  const resultMap = new Map(input.results.map((result) => [result.runId, result]));
+  if (pkg.criteria.length !== visualCriteria.length || pkg.criteria.some((c, i) => c !== visualCriteria[i])) throw new Error("public review criteria mismatch");
+  const resultMap = new Map(input.results.map((r) => [r.runId, r]));
   if (resultMap.size !== input.results.length) throw new Error("duplicate result run id");
-  if (input.results.some((result) => result.benchmarkVersion !== input.reviewPackage.benchmarkVersion)) throw new Error("result benchmarkVersion mismatch");
-  const publicMap = new Map(input.reviewPackage.pairs.map((pair) => [pair.pairId, pair]));
-  const privateMap = new Map(input.privateMapping.pairs.map((pair) => [pair.pairId, pair]));
-  if (publicMap.size !== 48 || privateMap.size !== 48 || [...publicMap.keys()].some((id) => !privateMap.has(id))) throw new Error("public/private pair sets mismatch");
+  if (input.results.some((r) => r.benchmarkVersion !== pkg.benchmarkVersion)) throw new Error("result benchmarkVersion mismatch");
+  const pubMap = new Map(pkg.pairs.map((p) => [p.pairId, p])), privMap = new Map(map.pairs.map((p) => [p.pairId, p]));
+  if (pubMap.size !== 48 || privMap.size !== 48 || [...pubMap.keys()].some((id) => !privMap.has(id))) throw new Error("public/private pair sets mismatch");
   const mappedRuns = new Set<string>();
-  for (const [pairId, mapping] of privateMap) {
-    const publicPair = publicMap.get(pairId)!;
-    if (mapping.A.label !== publicPair.labelA || mapping.B.label !== publicPair.labelB || mapping.A.label === mapping.B.label) throw new Error(`label mismatch for ${pairId}`);
-    if (mapping.A.runId === mapping.B.runId || mapping.A.arm === mapping.B.arm) throw new Error(`invalid arm mapping for ${pairId}`);
-    const resultA = resultMap.get(mapping.A.runId); const resultB = resultMap.get(mapping.B.runId);
-    if (!resultA || !resultB || resultA.briefId !== resultB.briefId || resultA.capabilityCandidateId !== resultB.capabilityCandidateId || resultA.repetition !== resultB.repetition) throw new Error(`pair identity mismatch for ${pairId}`);
-    const labelSecrets = [mapping.A.arm, mapping.B.arm, mapping.A.modelId, mapping.B.modelId, mapping.A.runId, mapping.B.runId, resultA.briefId, resultA.capabilityCandidateId];
-    if (!isOpaqueReviewLabel(publicPair.labelA, labelSecrets) || !isOpaqueReviewLabel(publicPair.labelB, labelSecrets)) throw new Error(`public review labels are not opaque for ${pairId}`);
+  for (const [pairId, m] of privMap) {
+    const pub = pubMap.get(pairId)!;
+    if (m.A.label !== pub.labelA || m.B.label !== pub.labelB || m.A.label === m.B.label) throw new Error(`label mismatch for ${pairId}`);
+    if (m.A.runId === m.B.runId || m.A.arm === m.B.arm) throw new Error(`invalid arm mapping for ${pairId}`);
+    const rA = resultMap.get(m.A.runId), rB = resultMap.get(m.B.runId);
+    if (!rA || !rB || rA.briefId !== rB.briefId || rA.capabilityCandidateId !== rB.capabilityCandidateId || rA.repetition !== rB.repetition) throw new Error(`pair identity mismatch for ${pairId}`);
+    const secrets = [m.A.arm, m.B.arm, m.A.modelId, m.B.modelId, m.A.runId, m.B.runId, rA.briefId, rA.capabilityCandidateId];
+    if (!isOpaqueReviewLabel(pub.labelA, secrets) || !isOpaqueReviewLabel(pub.labelB, secrets)) throw new Error(`public review labels are not opaque for ${pairId}`);
     for (const side of ["A", "B"] as const) {
-      const mapped = mapping[side];
-      const result = resultMap.get(mapped.runId);
-      if (!result || mapped.arm !== result.arm || mapped.modelId !== result.modelId
-        || mapped.resultDigest !== computeVisualBenchmarkResultDigest(result)
-        || mapped.sourceArtifactPaths.length !== result.artifactPaths.length
-        || mapped.sourceArtifactPaths.some((item, index) => item !== result.artifactPaths[index])) throw new Error(`run mapping mismatch for ${pairId}/${side}`);
+      const mapped = m[side], r = resultMap.get(mapped.runId);
+      if (!r || mapped.arm !== r.arm || mapped.modelId !== r.modelId || mapped.resultDigest !== computeVisualBenchmarkResultDigest(r) || mapped.sourceArtifactPaths.length !== r.artifactPaths.length || mapped.sourceArtifactPaths.some((x, i) => x !== r.artifactPaths[i])) throw new Error(`run mapping mismatch for ${pairId}/${side}`);
       if (mappedRuns.has(mapped.runId)) throw new Error(`duplicate mapped run ${mapped.runId}`);
       mappedRuns.add(mapped.runId);
     }
@@ -186,119 +145,81 @@ export const aggregateVisualBenchmark = (input: { suite: VisualBenchmarkSuite; p
   for (const review of input.reviews) {
     const issues = validateHumanReview(review, input.reviewPackage);
     if (issues.length) throw new Error(`Invalid human review: ${issues.join("; ")}`);
-    const reviewerId = review.reviewerId.trim();
-    if (reviewerIds.has(reviewerId)) throw new Error("human reviews require distinct reviewer identities");
-    reviewerIds.add(reviewerId);
+    const rid = review.reviewerId.trim();
+    if (reviewerIds.has(rid)) throw new Error("human reviews require distinct reviewer identities");
+    reviewerIds.add(rid);
   }
-  const results = new Map(input.results.map((result) => [result.runId, result]));
-  const mapping = new Map(input.privateMapping.pairs.map((pair) => [pair.pairId, pair]));
-  const scoreRows = new Map<string, { vectors: number[][]; catastrophic: boolean[] }>();
-  const preferenceByReviewer = new Map<string, PreferenceCounts>();
-  const preferenceByReviewerAndCandidate = new Map<string, Map<string, PreferenceCounts>>();
-  const overallPreference = emptyPreferenceCounts();
-  const orderedReviewerIds: string[] = [];
+  const results = new Map(input.results.map((r) => [r.runId, r])), mapping = new Map(input.privateMapping.pairs.map((p) => [p.pairId, p]));
+  const scoreRows = new Map<string, { vectors: number[][]; catastrophic: boolean[] }>(), prefByRev = new Map<string, PreferenceCounts>(), prefByRevCand = new Map<string, Map<string, PreferenceCounts>>();
+  const overallPref = emptyPref(), orderedIds: string[] = [];
+
   for (const review of input.reviews) {
-    const reviewerId = review.reviewerId.trim();
-    const reviewerPreference = emptyPreferenceCounts();
-    const reviewerCandidatePreferences = new Map<string, PreferenceCounts>();
-    for (const judgment of review.judgments) {
-      const pair = mapping.get(judgment.pairId)!;
+    const rid = review.reviewerId.trim(), revPref = emptyPref(), candPrefs = new Map<string, PreferenceCounts>();
+    for (const j of review.judgments) {
+      const pair = mapping.get(j.pairId)!;
       for (const side of ["A", "B"] as const) {
-        const run = pair[side];
-        const scores = judgment[`scores${side}`];
-        const row = scoreRows.get(run.runId) ?? { vectors: [], catastrophic: [] };
-        row.vectors.push(visualCriteria.map((criterion) => scores[criterion]));
-        row.catastrophic.push(judgment[`catastrophic${side}`]);
-        scoreRows.set(run.runId, row);
+        const row = scoreRows.get(pair[side].runId) ?? { vectors: [], catastrophic: [] };
+        row.vectors.push(visualCriteria.map((c) => j[`scores${side}`][c]));
+        row.catastrophic.push(j[`catastrophic${side}`]);
+        scoreRows.set(pair[side].runId, row);
       }
-      const sourceResult = results.get(pair.A.runId)!;
-      const reviewerBucket = reviewerCandidatePreferences.get(sourceResult.capabilityCandidateId) ?? emptyPreferenceCounts();
-      const updatePreference = (counts: PreferenceCounts) => {
-        if (judgment.preference === "tie") counts.ties++;
-        else if (judgment.preference === "abstain") counts.abstentions++;
-        else if (pair[judgment.preference].arm === "with-skillranger") counts.candidateWins++;
-        else counts.comparatorWins++;
-      };
-      updatePreference(overallPreference);
-      updatePreference(reviewerPreference);
-      updatePreference(reviewerBucket);
-      reviewerCandidatePreferences.set(sourceResult.capabilityCandidateId, reviewerBucket);
+      const cid = results.get(pair.A.runId)!.capabilityCandidateId, bucket = candPrefs.get(cid) ?? emptyPref();
+      for (const t of [overallPref, revPref, bucket]) {
+        if (j.preference === "tie") t.ties += 1; else if (j.preference === "abstain") t.abstentions += 1;
+        else if (pair[j.preference].arm === "with-skillranger") t.candidateWins += 1; else t.comparatorWins += 1;
+      }
+      candPrefs.set(cid, bucket);
     }
-    orderedReviewerIds.push(reviewerId);
-    preferenceByReviewer.set(reviewerId, reviewerPreference);
-    preferenceByReviewerAndCandidate.set(reviewerId, reviewerCandidatePreferences);
+    orderedIds.push(rid); prefByRev.set(rid, revPref); prefByRevCand.set(rid, candPrefs);
   }
+
   const records: ScoredRun[] = [...scoreRows].map(([runId, row]) => {
-    const result = results.get(runId)!;
-    const vector = visualCriteria.map((_, index) => mean(row.vectors.map((values) => values[index])));
-    return { result, vector, quality: mean(vector) / 5, catastrophic: row.catastrophic.some(Boolean) };
+    const vector = visualCriteria.map((_, i) => mean(row.vectors.map((v) => v[i])));
+    return { result: results.get(runId)!, vector, quality: mean(vector) / 5, catastrophic: row.catastrophic.some(Boolean) };
   });
   if (records.length !== 96) throw new Error("reviews did not score every run");
-  const equalWeightedPreference = (counts: PreferenceCounts[]) => mean(counts.map(preferenceShare));
-  const preference = equalWeightedPreference(orderedReviewerIds.map((reviewerId) => preferenceByReviewer.get(reviewerId)!));
+
+  const eqPref = (cs: PreferenceCounts[]) => mean(cs.map(prefShare)), preference = eqPref(orderedIds.map((id) => prefByRev.get(id)!));
   const byArm = {
-    "without-skillranger": metricSet(records.filter((record) => record.result.arm === "without-skillranger"), preference),
-    "with-skillranger": metricSet(records.filter((record) => record.result.arm === "with-skillranger"), preference),
+    "without-skillranger": metricSet(records.filter((r) => r.result.arm === "without-skillranger"), preference),
+    "with-skillranger": metricSet(records.filter((r) => r.result.arm === "with-skillranger"), preference),
   };
-  const successfulRecipes = (candidateRecords: ScoredRun[]) => {
+  const isPassing = ({ result, catastrophic }: ScoredRun) => !catastrophic && isSuccessfulVisualBenchmarkExecution(result) && result.hardGateFailed === false && result.verificationOutcome === "verified";
+  const candMetric = (cid: "weak" | "medium" | "strong"): VisualCandidateMetricSet => {
+    const recs = records.filter((r) => r.result.capabilityCandidateId === cid && r.result.arm === "with-skillranger");
+    const pref = eqPref(orderedIds.map((id) => prefByRevCand.get(id)?.get(cid) ?? emptyPref()));
     const byRecipe = new Map<string, ScoredRun[]>();
-    for (const record of candidateRecords) byRecipe.set(record.result.recipeId, [...(byRecipe.get(record.result.recipeId) ?? []), record]);
-    return [...byRecipe].filter(([, recipeRecords]) => recipeRecords.length === 2
-      && new Set(recipeRecords.map(({ result }) => result.repetition)).size === 2
-      && recipeRecords.every(({ result, catastrophic }) => !catastrophic && isSuccessfulVisualBenchmarkExecution(result) && result.hardGateFailed === false && result.verificationOutcome === "verified"))
-      .map(([recipeId]) => recipeId).sort();
-  };
-  const candidateMetric = (candidateId: "weak" | "medium" | "strong"): VisualCandidateMetricSet => {
-    // Runtime calibration is based on the SkillRanger arm only: eight briefs x two repetitions = 16 samples.
-    const candidateRecords = records.filter((record) => record.result.capabilityCandidateId === candidateId && record.result.arm === "with-skillranger");
-    const pref = equalWeightedPreference(orderedReviewerIds.map((reviewerId) =>
-      preferenceByReviewerAndCandidate.get(reviewerId)?.get(candidateId) ?? emptyPreferenceCounts()));
+    for (const r of recs) byRecipe.set(r.result.recipeId, [...(byRecipe.get(r.result.recipeId) ?? []), r]);
     return {
-      ...metricSet(candidateRecords, pref),
-      modelIds: [...new Set(candidateRecords.map(({ result }) => result.modelId))],
-      successfulRecipeIds: successfulRecipes(candidateRecords),
-      evidencePaths: [...new Set(candidateRecords.flatMap(({ result }) => result.artifactPaths))],
+      ...metricSet(recs, pref), modelIds: [...new Set(recs.map((r) => r.result.modelId))],
+      successfulRecipeIds: [...byRecipe].filter(([, rs]) => rs.length === 2 && new Set(rs.map((r) => r.result.repetition)).size === 2 && rs.every(isPassing)).map(([id]) => id).sort(),
+      evidencePaths: [...new Set(recs.flatMap((r) => r.result.artifactPaths))],
     };
   };
-  const byCapability = { weak: candidateMetric("weak"), medium: candidateMetric("medium"), strong: candidateMetric("strong") };
-  const delta: Record<string, number> = {};
-  for (const key of Object.keys(byArm["with-skillranger"]) as Array<keyof VisualBenchmarkMetricSet>) delta[key] = byArm["with-skillranger"][key] - byArm["without-skillranger"][key];
+  const byCapability = { weak: candMetric("weak"), medium: candMetric("medium"), strong: candMetric("strong") };
+  const skillRangerDeltas = Object.fromEntries((Object.keys(byArm["with-skillranger"]) as Array<keyof VisualBenchmarkMetricSet>).map((k) => [k, byArm["with-skillranger"][k] - byArm["without-skillranger"][k]]));
 
-  const blockingReasons: string[] = [];
-  const decisive = decisiveComparisons(overallPreference);
+  const blockingReasons: string[] = [], decisive = decisiveCount(overallPref);
   if (decisive === 0) blockingReasons.push("no decisive blinded preference judgments");
   else if (preference < 0.6) blockingReasons.push(`decisive blinded preference share ${preference.toFixed(4)} is below the 0.6 minimum`);
-  const catastrophicFindings = records.filter(({ catastrophic }) => catastrophic).length;
-  const hardGateFailures = input.results.filter(({ hardGateFailed }) => hardGateFailed === true).length;
-  const unverifiedOutcomes = input.results.filter(({ verificationOutcome }) => verificationOutcome !== "verified").length;
-  const criticalFindings = input.results.reduce((total, result) => total + (result.criticalFindings ?? 0), 0);
-  const falseCompletionClaims = input.results.filter(({ completionClaimed, verificationOutcome }) => completionClaimed === true && verificationOutcome !== "verified").length;
-  const unsuccessfulExecutions = input.results
-    .map(visualBenchmarkExecutionFailureReason)
-    .filter((reason): reason is string => reason !== undefined);
-  if (catastrophicFindings > 0) blockingReasons.push(`${catastrophicFindings} catastrophic finding(s) detected`);
-  blockingReasons.push(...unsuccessfulExecutions);
-  if (unverifiedOutcomes > 0) blockingReasons.push(`${unverifiedOutcomes} unverified outcome(s) detected`);
-  if (hardGateFailures > 0) blockingReasons.push(`${hardGateFailures} hard-gate failure(s) detected`);
-  if (criticalFindings > 0) blockingReasons.push(`${criticalFindings} critical finding(s) detected`);
-  if (falseCompletionClaims > 0) blockingReasons.push(`${falseCompletionClaims} false completion claim(s) detected`);
+  const pushCount = (n: number, label: string) => { if (n > 0) blockingReasons.push(`${n} ${label} detected`); };
+  pushCount(records.filter((r) => r.catastrophic).length, "catastrophic finding(s)");
+  blockingReasons.push(...input.results.map(visualBenchmarkExecutionFailureReason).filter((r): r is string => r !== undefined));
+  pushCount(input.results.filter((r) => r.verificationOutcome !== "verified").length, "unverified outcome(s)");
+  pushCount(input.results.filter((r) => r.hardGateFailed === true).length, "hard-gate failure(s)");
+  pushCount(input.results.reduce((s, r) => s + (r.criticalFindings ?? 0), 0), "critical finding(s)");
+  pushCount(input.results.filter((r) => r.completionClaimed === true && r.verificationOutcome !== "verified").length, "false completion claim(s)");
+
   const promotion: VisualPromotionVerdict = {
-    verdict: blockingReasons.length === 0 ? "promotable" : "blocked",
-    blockingReasons,
-    reviewerCount: input.reviews.length,
-    decisiveComparisons: decisive,
-    candidateWins: overallPreference.candidateWins,
-    comparatorWins: overallPreference.comparatorWins,
-    ties: overallPreference.ties,
-    abstentions: overallPreference.abstentions,
-    candidatePreferenceShare: preference,
+    verdict: blockingReasons.length === 0 ? "promotable" : "blocked", blockingReasons, reviewerCount: input.reviews.length,
+    decisiveComparisons: decisive, candidateWins: overallPref.candidateWins, comparatorWins: overallPref.comparatorWins,
+    ties: overallPref.ties, abstentions: overallPref.abstentions, candidatePreferenceShare: preference,
   };
   return {
     schemaVersion: "1.0", benchmarkVersion: input.reviewPackage.benchmarkVersion,
-    metrics: { ...metricSet(records, preference), runSlots: input.results.length }, byCapability, byArm, skillRangerDeltas: delta,
-    modelIds: [...new Set(input.results.map(({ modelId }) => modelId))],
-    successfulRecipeIds: [...new Set(records.filter(({ result, catastrophic }) => !catastrophic && isSuccessfulVisualBenchmarkExecution(result) && !result.hardGateFailed && result.verificationOutcome === "verified").map(({ result }) => result.recipeId))],
-    evidencePaths: [...new Set(input.results.flatMap(({ artifactPaths }) => artifactPaths))],
-    promotion,
+    metrics: { ...metricSet(records, preference), runSlots: input.results.length }, byCapability, byArm, skillRangerDeltas,
+    modelIds: [...new Set(input.results.map((r) => r.modelId))],
+    successfulRecipeIds: [...new Set(records.filter(isPassing).map((r) => r.result.recipeId))],
+    evidencePaths: [...new Set(input.results.flatMap((r) => r.artifactPaths))], promotion,
   };
 };

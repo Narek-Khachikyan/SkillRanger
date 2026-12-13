@@ -3,53 +3,33 @@ import path from "node:path";
 import { assertValidExecutionContract } from "./contract.ts";
 import { deriveStrictCertificationProjection } from "./certification.ts";
 import { assertRuntimeStrictValidatorDerivation, type StrictValidatorDerivation } from "./verification.ts";
-import {
-  StrictSkillRunError,
-  type EvidenceArtifact,
-  type SkillContentChunk,
-  type SkillLedger,
-  type SkillRunV2,
-  type StrictSkillSelection,
-} from "./types.ts";
+import { StrictSkillRunError, type EvidenceArtifact, type SkillContentChunk, type SkillLedger, type SkillRunV2, type StrictSkillSelection } from "./types.ts";
 
 const shaPattern = /^sha256:[a-f0-9]{64}$/;
 const fail: (code: ConstructorParameters<typeof StrictSkillRunError>[0], message: string) => never = (code, message) => { throw new StrictSkillRunError(code, message); };
-const digest = (value: string) => `sha256:${createHash("sha256").update(value, "utf8").digest("hex")}`;
+const digest = (v: string) => `sha256:${createHash("sha256").update(v, "utf8").digest("hex")}`;
 const now = () => new Date().toISOString();
-const nextRevision = (run: SkillRunV2, state = run.state): SkillRunV2 => ({ ...run, state, revision: run.revision + 1, updatedAt: now() });
-const ledgerFor = (run: SkillRunV2, skillId: string) => run.skillLedgers.find((ledger) => ledger.skillId === skillId) ?? fail("run-integrity", `Unknown selected skill ${skillId}.`);
-const terminal = (ledger: SkillLedger) => ledger.outcome !== undefined;
-const allRead = (ledger: SkillLedger) => ledger.readReceipts.length === ledger.contentChunks.length;
-const safeRelative = (value: string) => value.length > 0 && !path.isAbsolute(value) && !value.replace(/\\/g, "/").split("/").includes("..");
-
-const splitOversized = (value: string, maxBytes: number) => {
-  const pieces: string[] = [];
-  let current = "";
-  for (const character of value) {
-    if (current && Buffer.byteLength(current + character, "utf8") > maxBytes) {
-      pieces.push(current);
-      current = "";
-    }
-    current += character;
-  }
-  if (current) pieces.push(current);
-  return pieces;
-};
+const nextRev = (run: SkillRunV2, state = run.state): SkillRunV2 => ({ ...run, state, revision: run.revision + 1, updatedAt: now() });
+const ledgerFor = (run: SkillRunV2, skillId: string) => run.skillLedgers.find((l) => l.skillId === skillId) ?? fail("run-integrity", `Unknown selected skill ${skillId}.`);
+const terminal = (l: SkillLedger) => l.outcome !== undefined;
+const allRead = (l: SkillLedger) => l.readReceipts.length === l.contentChunks.length;
+const safeRelative = (v: string) => v.length > 0 && !path.isAbsolute(v) && !v.replace(/\\/g, "/").split("/").includes("..");
 
 export const createContentChunks = (contentPath: string, content: string, maxBytes = 12 * 1024): SkillContentChunk[] => {
   if (!safeRelative(contentPath) || !Number.isInteger(maxBytes) || maxBytes < 1) fail("run-integrity", "Content chunk input is invalid.");
-  const lines = content.match(/.*(?:\n|$)/gu)?.filter((line) => line.length > 0) ?? [];
   const raw: string[] = [];
-  let current = "";
-  const flush = () => { if (current) raw.push(current); current = ""; };
-  for (const line of lines) {
+  let cur = "";
+  const flush = () => { if (cur) raw.push(cur); cur = ""; };
+  for (const line of content.match(/.*(?:\n|$)/gu)?.filter((l) => l.length > 0) ?? []) {
     if (Buffer.byteLength(line, "utf8") > maxBytes) {
       flush();
-      raw.push(...splitOversized(line, maxBytes));
-    } else if (current && Buffer.byteLength(current + line, "utf8") > maxBytes) {
+      for (const ch of line) {
+        if (cur && Buffer.byteLength(cur + ch, "utf8") > maxBytes) flush();
+        cur += ch;
+      }
       flush();
-      current = line;
-    } else current += line;
+    } else if (cur && Buffer.byteLength(cur + line, "utf8") > maxBytes) { flush(); cur = line; }
+    else cur += line;
   }
   flush();
   if (raw.length === 0) raw.push("");
@@ -57,43 +37,35 @@ export const createContentChunks = (contentPath: string, content: string, maxByt
 };
 
 export const createStrictSkillRun = (input: {
-  runId: string;
-  domain: string;
-  targetAgent: string;
-  locale: SkillRunV2["locale"];
-  intent: SkillRunV2["intent"];
-  selectedSkills: StrictSkillSelection[];
-  recommendations?: SkillRunV2["recommendations"];
-  excludedRecommendations?: SkillRunV2["excludedRecommendations"];
-  now?: string;
-  sourceControl?: SkillRunV2["sourceControl"];
+  runId: string; domain: string; targetAgent: string; locale: SkillRunV2["locale"]; intent: SkillRunV2["intent"];
+  selectedSkills: StrictSkillSelection[]; recommendations?: SkillRunV2["recommendations"];
+  excludedRecommendations?: SkillRunV2["excludedRecommendations"]; now?: string; sourceControl?: SkillRunV2["sourceControl"];
 }): SkillRunV2 => {
   if (!/^run_[a-z0-9_-]{7,127}$/.test(input.runId) || !shaPattern.test(input.intent.sha256) || input.selectedSkills.length === 0) fail("run-integrity", "Strict run input is invalid.");
   if (new Set(input.selectedSkills.map(({ skillId }) => skillId)).size !== input.selectedSkills.length) fail("run-integrity", "Selected skill ids must be unique.");
-  const skillLedgers = input.selectedSkills.map((selected): SkillLedger => {
-    assertValidExecutionContract(selected.contract);
-    if (selected.contract.skillId !== selected.skillId || !shaPattern.test(selected.packageChecksum) || !shaPattern.test(selected.contractChecksum)) fail("run-integrity", `Invalid selected snapshot for ${selected.skillId}.`);
-    for (const [index, chunk] of selected.contentChunks.entries()) {
-      if (chunk.ordinal !== index || chunk.total !== selected.contentChunks.length || digest(chunk.content) !== chunk.sha256) fail("run-integrity", `Invalid content snapshot for ${selected.skillId}.`);
+  const skillLedgers = input.selectedSkills.map((sel): SkillLedger => {
+    assertValidExecutionContract(sel.contract);
+    if (sel.contract.skillId !== sel.skillId || !shaPattern.test(sel.packageChecksum) || !shaPattern.test(sel.contractChecksum)) fail("run-integrity", `Invalid selected snapshot for ${sel.skillId}.`);
+    for (const [i, ch] of sel.contentChunks.entries()) {
+      if (ch.ordinal !== i || ch.total !== sel.contentChunks.length || digest(ch.content) !== ch.sha256) fail("run-integrity", `Invalid content snapshot for ${sel.skillId}.`);
     }
-    const outcome = !selected.applicable ? "no-op" as const : selected.unmetPrerequisites.length > 0 ? "blocked" as const : undefined;
+    const outcome = !sel.applicable ? "no-op" as const : sel.unmetPrerequisites.length > 0 ? "blocked" as const : undefined;
     return {
-      skillId: selected.skillId, role: selected.role, mandatory: selected.mandatory, version: selected.version,
-      packageChecksum: selected.packageChecksum, contractChecksum: selected.contractChecksum, contract: structuredClone(selected.contract),
-      schemaSnapshots: structuredClone(selected.schemaSnapshots),
-      schemaChecksums: structuredClone(selected.schemaChecksums),
-      input: structuredClone(selected.input ?? {}),
-      state: outcome ?? "reading", applicability: { applicable: selected.applicable, unmetPrerequisites: [...selected.unmetPrerequisites] },
-      contentChunks: structuredClone(selected.contentChunks), readReceipts: [],
-      steps: selected.contract.steps.map((step) => ({ ...structuredClone(step), status: step.type === "repair" ? "skipped" : "pending", attempts: [] })),
+      skillId: sel.skillId, role: sel.role, mandatory: sel.mandatory, version: sel.version,
+      packageChecksum: sel.packageChecksum, contractChecksum: sel.contractChecksum, contract: structuredClone(sel.contract),
+      schemaSnapshots: structuredClone(sel.schemaSnapshots), schemaChecksums: structuredClone(sel.schemaChecksums),
+      input: structuredClone(sel.input ?? {}), state: outcome ?? "reading",
+      applicability: { applicable: sel.applicable, unmetPrerequisites: [...sel.unmetPrerequisites] },
+      contentChunks: structuredClone(sel.contentChunks), readReceipts: [],
+      steps: sel.contract.steps.map((s) => ({ ...structuredClone(s), status: s.type === "repair" ? "skipped" : "pending", attempts: [] })),
       repairIterations: 0, verificationReports: [], repairRequests: [], ...(outcome === undefined ? {} : { outcome }),
     };
   });
-  const timestamp = input.now ?? now();
+  const ts = input.now ?? now();
   return {
     schemaVersion: "2.0", certification: "strict", runId: input.runId, domain: input.domain,
-    targetAgent: input.targetAgent, locale: input.locale, state: skillLedgers.some((ledger) => !terminal(ledger)) ? "reading" : "planned",
-    revision: 0, createdAt: timestamp, updatedAt: timestamp, intent: structuredClone(input.intent),
+    targetAgent: input.targetAgent, locale: input.locale, state: skillLedgers.some((l) => !terminal(l)) ? "reading" : "planned",
+    revision: 0, createdAt: ts, updatedAt: ts, intent: structuredClone(input.intent),
     recommendations: structuredClone(input.recommendations ?? input.selectedSkills.map(({ skillId, role }) => ({ skillId, role, strictCompatible: true }))),
     excludedRecommendations: structuredClone(input.excludedRecommendations ?? []), skillLedgers, artifacts: [],
     sourceControl: structuredClone(input.sourceControl ?? { mode: "non-git" }),
@@ -101,102 +73,83 @@ export const createStrictSkillRun = (input: {
 };
 
 export const readNextStrictChunk = (source: SkillRunV2, skillId: string, deliveredAt = now()) => {
-  const run = structuredClone(source);
-  const ledger = ledgerFor(run, skillId);
+  const run = structuredClone(source), ledger = ledgerFor(run, skillId);
   if (terminal(ledger)) fail("skill-content-unread", `Skill ${skillId} is already terminal.`);
   const chunk = ledger.contentChunks[ledger.readReceipts.length];
   if (!chunk) fail("skill-content-unread", `Every content chunk for ${skillId} is already recorded.`);
   ledger.readReceipts.push({ path: chunk.path, ordinal: chunk.ordinal, total: chunk.total, sha256: chunk.sha256, deliveredAt });
   if (allRead(ledger)) ledger.state = "ready";
-  const pendingRead = run.skillLedgers.some((candidate) => !terminal(candidate) && !allRead(candidate));
-  return { run: nextRevision(run, pendingRead ? "reading" : "ready"), chunk: structuredClone(chunk) };
+  return { run: nextRev(run, run.skillLedgers.some((c) => !terminal(c) && !allRead(c)) ? "reading" : "ready"), chunk: structuredClone(chunk) };
 };
 
 export const beginStrictStep = (source: SkillRunV2, skillId: string, stepId: string): SkillRunV2 => {
-  const run = structuredClone(source);
-  const ledger = ledgerFor(run, skillId);
+  const run = structuredClone(source), ledger = ledgerFor(run, skillId);
   if (!allRead(ledger)) fail("skill-content-unread", `Every mandatory content chunk for ${skillId} must be read.`);
-  if (run.skillLedgers.some((candidate) => candidate.steps.some((step) => step.status === "active"))) fail("step-out-of-order", "Only one strict step may be active.");
-  const next = ledger.steps.find((step) => step.status === "pending");
+  if (run.skillLedgers.some((c) => c.steps.some((s) => s.status === "active"))) fail("step-out-of-order", "Only one strict step may be active.");
+  const next = ledger.steps.find((s) => s.status === "pending");
   if (!next || next.id !== stepId) fail("step-out-of-order", `Next strict step is ${next?.id ?? "none"}, not ${stepId}.`);
   next.status = "active";
   next.attempts.push({ attempt: next.attempts.length + 1, startedAt: now(), evidenceIds: [] });
   ledger.state = "running";
-  return nextRevision(run, "running");
+  return nextRev(run, "running");
 };
 
 export const addStrictEvidence = (source: SkillRunV2, artifact: EvidenceArtifact): SkillRunV2 => {
   const run = structuredClone(source);
-  if (run.artifacts.some(({ artifactId }) => artifactId === artifact.artifactId) || !shaPattern.test(artifact.sha256) || !safeRelative(artifact.path) || !Number.isInteger(artifact.size) || artifact.size < 0 || (artifact.sourceControl.mode !== "git" && artifact.sourceControl.mode !== "non-git")) {
+  if (run.artifacts.some(({ artifactId }) => artifactId === artifact.artifactId) || !shaPattern.test(artifact.sha256)
+    || !safeRelative(artifact.path) || !Number.isInteger(artifact.size) || artifact.size < 0
+    || (artifact.sourceControl.mode !== "git" && artifact.sourceControl.mode !== "non-git")) {
     fail("artifact-integrity", `Invalid or duplicate evidence artifact ${artifact.artifactId}.`);
   }
   const produced = artifact.attributions.filter(({ relation }) => relation === "produced");
   if (produced.length !== 1) fail("artifact-integrity", "Evidence requires exactly one produced attribution.");
-  for (const attribution of artifact.attributions) {
-    const ledger = ledgerFor(run, attribution.skillId);
-    const step = ledger.steps.find(({ id }) => id === attribution.stepId) ?? fail("step-out-of-order", `Unknown attribution step ${attribution.stepId}.`);
+  for (const attr of artifact.attributions) {
+    const ledger = ledgerFor(run, attr.skillId);
+    const step = ledger.steps.find(({ id }) => id === attr.stepId) ?? fail("step-out-of-order", `Unknown attribution step ${attr.stepId}.`);
     const attempt = step.attempts.at(-1);
-    if (step.status !== "active" || !attempt || attempt.attempt !== attribution.attempt) fail("step-out-of-order", `Evidence is not attributed to the active attempt for ${step.id}.`);
+    if (step.status !== "active" || !attempt || attempt.attempt !== attr.attempt) fail("step-out-of-order", `Evidence is not attributed to the active attempt for ${step.id}.`);
     const knownRules = new Set(ledger.contract.rules.map(({ id }) => id));
-    const unknown = attribution.ruleIds.find((id) => !knownRules.has(id));
+    const unknown = attr.ruleIds.find((id) => !knownRules.has(id));
     if (unknown) fail("unknown-rule-id", `Unknown canonical rule id ${unknown}.`);
   }
   run.artifacts.push(structuredClone(artifact));
-  const producer = produced[0];
-  const step = ledgerFor(run, producer.skillId).steps.find(({ id }) => id === producer.stepId)!;
-  step.attempts.at(-1)!.evidenceIds.push(artifact.artifactId);
-  return nextRevision(run);
+  ledgerFor(run, produced[0].skillId).steps.find(({ id }) => id === produced[0].stepId)!.attempts.at(-1)!.evidenceIds.push(artifact.artifactId);
+  return nextRev(run);
 };
 
 export const completeStrictStep = (source: SkillRunV2, skillId: string, stepId: string): SkillRunV2 => {
-  const run = structuredClone(source);
-  const ledger = ledgerFor(run, skillId);
+  const run = structuredClone(source), ledger = ledgerFor(run, skillId);
   const step = ledger.steps.find(({ id }) => id === stepId) ?? fail("step-out-of-order", `Unknown step ${stepId}.`);
   const attempt = step.attempts.at(-1);
   if (step.status !== "active" || !attempt) fail("step-out-of-order", `Step ${stepId} is not active.`);
   const artifacts = run.artifacts.filter(({ artifactId }) => attempt.evidenceIds.includes(artifactId));
-  const missing = step.requiredEvidenceKinds.filter((kind) => !artifacts.some((artifact) => artifact.kind === kind));
+  const missing = step.requiredEvidenceKinds.filter((k) => !artifacts.some((a) => a.kind === k));
   if (missing.length > 0) fail("evidence-missing", `Step ${stepId} is missing evidence: ${missing.join(", ")}.`);
   attempt.completedAt = now();
   step.status = "satisfied";
   ledger.state = "ready";
-  return nextRevision(run, ledger.steps.some((candidate) => candidate.status === "pending") ? "ready" : "verifying");
+  return nextRev(run, ledger.steps.some((c) => c.status === "pending") ? "ready" : "verifying");
 };
 
 export const verifyStrictSkill = (source: SkillRunV2, skillId: string, input: StrictValidatorDerivation): SkillRunV2 => {
   assertRuntimeStrictValidatorDerivation(input);
-  if (!input.artifactIntegrity.passed) {
-    fail("artifact-integrity", input.artifactIntegrity.message ?? "Strict evidence integrity failed.");
-  }
-  const run = structuredClone(source);
-  const ledger = ledgerFor(run, skillId);
-  if (ledger.steps.some((step) => step.status === "active" || step.status === "pending")) fail("step-out-of-order", `Skill ${skillId} has incomplete workflow steps.`);
+  if (!input.artifactIntegrity.passed) fail("artifact-integrity", input.artifactIntegrity.message ?? "Strict evidence integrity failed.");
+  const run = structuredClone(source), ledger = ledgerFor(run, skillId);
+  if (ledger.steps.some((s) => s.status === "active" || s.status === "pending")) fail("step-out-of-order", `Skill ${skillId} has incomplete workflow steps.`);
   const projection = deriveStrictCertificationProjection(run, ledger, input);
-  const report = {
-    schemaVersion: "2.0" as const, skillId, generatedAt: now(), ...projection,
-  };
+  const report = { schemaVersion: "2.0" as const, skillId, generatedAt: now(), ...projection };
   ledger.verificationReports.push(report);
-  if (report.hardPassed) {
-    ledger.state = "used";
-    ledger.outcome = "used";
-    return nextRevision(run, "verifying");
-  }
-  const failedGateIds = projection.gateResults.filter((gate) => gate.level === "hard" && !gate.passed).map(({ gateId }) => gateId);
-  if (ledger.repairIterations >= ledger.contract.maxRepairIterations) {
-    ledger.state = "blocked";
-    ledger.outcome = "blocked";
-    return nextRevision(run, "blocked");
-  }
-  const repairIndex = ledger.steps.findIndex((step) => step.type === "repair");
-  if (repairIndex < 0) fail("hard-gate-failed", `Hard gates failed without a repair step: ${failedGateIds.join(", ")}.`);
+  if (report.hardPassed) { ledger.state = "used"; ledger.outcome = "used"; return nextRev(run, "verifying"); }
+  const failedGates = projection.gateResults.filter((g) => g.level === "hard" && !g.passed).map(({ gateId }) => gateId);
+  if (ledger.repairIterations >= ledger.contract.maxRepairIterations) { ledger.state = "blocked"; ledger.outcome = "blocked"; return nextRev(run, "blocked"); }
+  const repairIndex = ledger.steps.findIndex((s) => s.type === "repair");
+  if (repairIndex < 0) fail("hard-gate-failed", `Hard gates failed without a repair step: ${failedGates.join(", ")}.`);
   ledger.repairIterations += 1;
   ledger.repairRequests.push({
     schemaVersion: "2.0", skillId, iteration: ledger.repairIterations, maxIterations: ledger.contract.maxRepairIterations,
-    gateIds: failedGateIds, sourceReportIndex: ledger.verificationReports.length - 1,
+    gateIds: failedGates, sourceReportIndex: ledger.verificationReports.length - 1,
   });
-  ledger.steps.forEach((step, index) => {
-    if (index === repairIndex || index > repairIndex) step.status = "pending";
-  });
+  ledger.steps.forEach((s, i) => { if (i >= repairIndex) s.status = "pending"; });
   ledger.state = "repair-required";
-  return nextRevision(run, "repair-required");
+  return nextRev(run, "repair-required");
 };

@@ -1,13 +1,6 @@
 import phaseConfig from "../../../domains/frontend/intents/phases.json" with { type: "json" };
 
-export type FrontendExecutionPhase =
-  | "visual-direction"
-  | "ux"
-  | "design-system"
-  | "implementation"
-  | "motion"
-  | "accessibility"
-  | "final-audit";
+export type FrontendExecutionPhase = "visual-direction" | "ux" | "design-system" | "implementation" | "motion" | "accessibility" | "final-audit";
 
 export type FrontendPhasePlanEntry = {
   phase: FrontendExecutionPhase;
@@ -39,28 +32,29 @@ export const phaseForFinding = (code: string): FrontendExecutionPhase =>
   findingPhaseRules.find(([pattern]) => pattern.test(code.toLowerCase()))?.[1] ?? "final-audit";
 
 const implementationOwner = (intent: string, recommended: Set<string>, primarySkillId?: string) => {
-  const normalized = intent.toLowerCase();
-  if (recommended.has("frontend.design-to-code") || /design[- ]to[- ]code|reference|figma/.test(normalized)) return "frontend.design-to-code";
-  if (recommended.has("frontend.tailwind-ui-polish") || /tailwind/.test(normalized)) return "frontend.tailwind-ui-polish";
+  const n = intent.toLowerCase();
+  if (recommended.has("frontend.design-to-code") || /design[- ]to[- ]code|reference|figma/.test(n)) return "frontend.design-to-code";
+  if (recommended.has("frontend.tailwind-ui-polish") || /tailwind/.test(n)) return "frontend.tailwind-ui-polish";
   if (recommended.has("frontend.react-component-design")) return "frontend.react-component-design";
   return primarySkillId ?? "frontend.react-component-design";
 };
 
+const skillPhaseAliases: Record<string, FrontendExecutionPhase> = {
+  "frontend.visual-design-polish": "visual-direction",
+  "frontend.ux-critique": "ux",
+  "frontend.design-system": "design-system",
+  "frontend.design-to-code": "implementation",
+  "frontend.tailwind-ui-polish": "implementation",
+  "frontend.react-component-design": "implementation",
+  "frontend.motion-design": "motion",
+  "frontend.interaction-polish": "motion",
+  "frontend.motion-audit": "motion",
+  "frontend.accessibility-review": "accessibility",
+  "frontend.audit": "final-audit",
+};
+
 export const phaseRankForSkill = (skillId: string) => {
-  const aliases: Record<string, FrontendExecutionPhase> = {
-    "frontend.visual-design-polish": "visual-direction",
-    "frontend.ux-critique": "ux",
-    "frontend.design-system": "design-system",
-    "frontend.design-to-code": "implementation",
-    "frontend.tailwind-ui-polish": "implementation",
-    "frontend.react-component-design": "implementation",
-    "frontend.motion-design": "motion",
-    "frontend.interaction-polish": "motion",
-    "frontend.motion-audit": "motion",
-    "frontend.accessibility-review": "accessibility",
-    "frontend.audit": "final-audit",
-  };
-  const phase = aliases[skillId];
+  const phase = skillPhaseAliases[skillId];
   return phase ? order.indexOf(phase) : order.length;
 };
 
@@ -71,21 +65,10 @@ export const planFrontendPhases = (input: {
   repairFindingCodes?: string[];
 }): FrontendPhasePlan => {
   const recommended = new Set(input.recommendedSkillIds);
-  const implementation = implementationOwner(input.intent, recommended, input.primarySkillId);
-  const phaseOwners: Record<FrontendExecutionPhase, string> = { ...owners, implementation };
-  const required = new Set<FrontendExecutionPhase>();
-
-  for (const phase of order) {
-    if (recommended.has(phaseOwners[phase])) {
-      required.add(phase);
-    }
-  }
-
+  const phaseOwners: Record<FrontendExecutionPhase, string> = { ...owners, implementation: implementationOwner(input.intent, recommended, input.primarySkillId) };
+  const required = new Set(order.filter((p) => recommended.has(phaseOwners[p])));
   const repairPhases = (input.repairFindingCodes ?? []).map(phaseForFinding);
-  const repairEntryPhase = repairPhases.length > 0
-    ? [...repairPhases].sort((a, b) => order.indexOf(a) - order.indexOf(b))[0]
-    : undefined;
-
+  const repairEntryPhase = repairPhases.length > 0 ? [...repairPhases].sort((a, b) => order.indexOf(a) - order.indexOf(b))[0] : undefined;
   return {
     schemaVersion: "1.0",
     entries: order.map((phase) => required.has(phase)

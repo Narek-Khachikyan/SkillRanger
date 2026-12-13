@@ -18,30 +18,20 @@ export type BrowserCheckPayload = {
   stateSynchronization: StateSynchronization;
 };
 
-const check = (input: {
-  code: UiCheckCode;
-  severity: UiCheckResult["severity"];
-  viewport: number;
-  state: string;
-  locator: string;
-  measured?: string;
-  expected: string;
-  screenshotPath: string;
-  remediation: string;
-}): UiCheckResult => ({
-  ...input,
-  gate: "hard",
-  evidence: [input.screenshotPath, input.locator],
-});
-
 export const uiStateCheckCodes = new Set<UiCheckCode>([
-  "ui-state-not-rendered",
-  "ui-state-action-missing",
-  "ui-state-change-missing",
-  "ui-state-desynchronized",
-  "state-not-rendered",
-  "state-mismatch",
+  "ui-state-not-rendered", "ui-state-action-missing", "ui-state-change-missing",
+  "ui-state-desynchronized", "state-not-rendered", "state-mismatch",
 ]);
+
+const makeCheck = (
+  viewport: number, state: string, screenshotPath: string,
+  code: UiCheckCode, severity: UiCheckResult["severity"], locator: string,
+  expected: string, remediation: string, measured?: string,
+): UiCheckResult => ({
+  code, severity, gate: "hard", viewport, state, locator,
+  ...(measured === undefined ? {} : { measured }),
+  expected, evidence: [screenshotPath, locator], remediation,
+});
 
 export const evaluateUiStatePayload = (input: {
   stateRendered: boolean;
@@ -50,65 +40,19 @@ export const evaluateUiStatePayload = (input: {
   state: string;
   screenshotPath: string;
 }): UiCheckResult[] => {
-  const { stateRendered, stateSynchronization, viewport, state, screenshotPath } = input;
+  const { stateRendered, stateSynchronization: sync, viewport, state, screenshotPath } = input;
   const checks: UiCheckResult[] = [];
-  if (!stateRendered) checks.push(check({
-    code: "ui-state-not-rendered",
-    severity: "high",
-    viewport,
-    state,
-    locator: "document",
-    measured: `${state} state absent`,
-    expected: `the ${state} state is rendered`,
-    screenshotPath,
-    remediation: "Exercise and render the requested state before capture.",
-  }));
-  if (stateSynchronization.status === "verified") {
-    if (!stateSynchronization.action?.trim()) checks.push(check({
-      code: "ui-state-action-missing",
-      severity: "high",
-      viewport,
-      state,
-      locator: stateSynchronization.path,
-      measured: "no performed action recorded",
-      expected: "a concrete state-changing action is performed and recorded",
-      screenshotPath,
-      remediation: "Perform the primary action and record the concrete interaction before claiming verified synchronization.",
-    }));
-    if (!stateSynchronization.changes?.some(({ before, after }) => before !== after)) checks.push(check({
-      code: "ui-state-change-missing",
-      severity: "high",
-      viewport,
-      state,
-      locator: stateSynchronization.path,
-      measured: "no observed before/after value changed",
-      expected: "at least one observed locator changes value after the recorded action",
-      screenshotPath,
-      remediation: "Record locator-level values before and after the action, including at least one actual change.",
-    }));
+  const push = (code: UiCheckCode, locator: string, measured: string | undefined, expected: string, remediation: string) =>
+    checks.push(makeCheck(viewport, state, screenshotPath, code, "high", locator, expected, remediation, measured));
+  if (!stateRendered) push("ui-state-not-rendered", "document", `${state} state absent`, `the ${state} state is rendered`, "Exercise and render the requested state before capture.");
+  if (sync.status === "verified") {
+    if (!sync.action?.trim()) push("ui-state-action-missing", sync.path, "no performed action recorded", "a concrete state-changing action is performed and recorded", "Perform the primary action and record the concrete interaction before claiming verified synchronization.");
+    if (!sync.changes?.some(({ before, after }) => before !== after)) push("ui-state-change-missing", sync.path, "no observed before/after value changed", "at least one observed locator changes value after the recorded action", "Record locator-level values before and after the action, including at least one actual change.");
+  } else if (sync.status === "not-applicable") {
+    push("ui-state-action-missing", sync.path, sync.reason, "a concrete state-changing action with observable before/after evidence", "Capture an applicable interactive state and perform its primary action before requesting a verified outcome.");
+  } else if (sync.status === "mismatch") {
+    push("ui-state-desynchronized", sync.path, sync.observations.join("; "), "the primary action updates every dependent representation consistently", "Repair the causal state path and recapture observed values after performing the primary action.");
   }
-  if (stateSynchronization.status === "not-applicable") checks.push(check({
-    code: "ui-state-action-missing",
-    severity: "high",
-    viewport,
-    state,
-    locator: stateSynchronization.path,
-    measured: stateSynchronization.reason,
-    expected: "a concrete state-changing action with observable before/after evidence",
-    screenshotPath,
-    remediation: "Capture an applicable interactive state and perform its primary action before requesting a verified outcome.",
-  }));
-  if (stateSynchronization.status === "mismatch") checks.push(check({
-    code: "ui-state-desynchronized",
-    severity: "high",
-    viewport,
-    state,
-    locator: stateSynchronization.path,
-    measured: stateSynchronization.observations.join("; "),
-    expected: "the primary action updates every dependent representation consistently",
-    screenshotPath,
-    remediation: "Repair the causal state path and recapture observed values after performing the primary action.",
-  }));
   return sortUiCheckResults(checks);
 };
 
@@ -119,19 +63,14 @@ export const evaluateBrowserPayload = (input: {
   screenshotPath: string;
   includeStateTransition?: boolean;
 }): UiCheckResult[] => {
-  const {
-    payload,
-    viewport,
-    state,
-    screenshotPath,
-    includeStateTransition = true,
-  } = input;
+  const { payload, viewport, state, screenshotPath, includeStateTransition = true } = input;
   const checks: UiCheckResult[] = [];
-  const addStrings = (
-    values: string[], code: UiCheckCode, severity: UiCheckResult["severity"], expected: string, remediation: string,
-  ) => values.forEach((locator) => checks.push(check({ code, severity, viewport, state, locator, expected, screenshotPath, remediation })));
+  const add = (code: UiCheckCode, severity: UiCheckResult["severity"], locator: string, expected: string, remediation: string, measured?: string) =>
+    checks.push(makeCheck(viewport, state, screenshotPath, code, severity, locator, expected, remediation, measured));
+  const addStrings = (values: string[], code: UiCheckCode, severity: UiCheckResult["severity"], expected: string, remediation: string) =>
+    values.forEach((loc) => add(code, severity, loc, expected, remediation));
 
-  if (payload.horizontalOverflow) checks.push(check({ code: "horizontal-overflow", severity: "high", viewport, state, locator: "document", measured: "scrollWidth exceeds clientWidth", expected: "no horizontal overflow", screenshotPath, remediation: "Find and resize or reflow the overflowing element; do not mask it with overflow-x-hidden." }));
+  if (payload.horizontalOverflow) add("horizontal-overflow", "high", "document", "no horizontal overflow", "Find and resize or reflow the overflowing element; do not mask it with overflow-x-hidden.", "scrollWidth exceeds clientWidth");
   addStrings(payload.clippedControls, "clipped-content", "high", "controls remain fully visible", "Resize or reflow the clipped control at this viewport.");
   addStrings(payload.overlaps, "element-overlap", "high", "interactive and content regions do not overlap", "Adjust layout constraints so the elements no longer overlap.");
   addStrings(payload.stickyOverlaps, "sticky-overlap", "high", "sticky regions do not obscure content or controls", "Reserve sticky offset space and verify scroll positions.");
@@ -140,20 +79,12 @@ export const evaluateBrowserPayload = (input: {
   addStrings(payload.keyboardTraps, "keyboard-trap", "critical", "Tab, Shift+Tab, and Escape navigation can leave the component", "Correct focus management and provide the expected escape path.");
   addStrings(payload.focusOrderViolations, "focus-order", "high", "focus order follows the visual and semantic workflow", "Reorder DOM or focus management to match the expected task sequence.");
   addStrings(payload.invisibleFocus, "invisible-focus", "high", "every focused control has a visible indicator", "Add a visible focus treatment with sufficient contrast.");
-  for (const violation of payload.contrastViolations) {
-    const threshold = violation.largeText ? defaultMechanicalCheckPolicy.largeTextContrast : defaultMechanicalCheckPolicy.normalTextContrast;
-    if (violation.ratio < threshold) checks.push(check({ code: "contrast", severity: "high", viewport, state, locator: violation.locator, measured: `${violation.ratio}:1`, expected: `contrast ratio at least ${threshold}:1`, screenshotPath, remediation: "Adjust foreground or background roles until the required contrast ratio is met." }));
+  for (const v of payload.contrastViolations) {
+    const threshold = v.largeText ? defaultMechanicalCheckPolicy.largeTextContrast : defaultMechanicalCheckPolicy.normalTextContrast;
+    if (v.ratio < threshold) add("contrast", "high", v.locator, `contrast ratio at least ${threshold}:1`, "Adjust foreground or background roles until the required contrast ratio is met.", `${v.ratio}:1`);
   }
   addStrings(payload.criticalAxeViolations, "critical-axe", "critical", "no critical accessibility violations", "Resolve the critical accessibility violation and rerun the adapter checks.");
-  if (!payload.reducedMotionVerified) checks.push(check({ code: "reduced-motion", severity: "high", viewport, state, locator: "document", measured: "prefers-reduced-motion not verified", expected: "motion is removed or reduced under reduced-motion emulation", screenshotPath, remediation: "Implement and verify the reduced-motion behavior." }));
-  if (includeStateTransition) {
-    checks.push(...evaluateUiStatePayload({
-      stateRendered: payload.stateRendered,
-      stateSynchronization: payload.stateSynchronization,
-      viewport,
-      state,
-      screenshotPath,
-    }));
-  }
+  if (!payload.reducedMotionVerified) add("reduced-motion", "high", "document", "motion is removed or reduced under reduced-motion emulation", "Implement and verify the reduced-motion behavior.", "prefers-reduced-motion not verified");
+  if (includeStateTransition) checks.push(...evaluateUiStatePayload({ stateRendered: payload.stateRendered, stateSynchronization: payload.stateSynchronization, viewport, state, screenshotPath }));
   return sortUiCheckResults(checks);
 };
