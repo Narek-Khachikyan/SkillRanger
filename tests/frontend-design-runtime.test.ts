@@ -315,7 +315,7 @@ test("observations supplied without the capability are reported as discarded", (
 
 test("a structurally malformed observation is reported instead of throwing, and never becomes evidence", () => {
   for (const capabilities of [undefined, ["browser", "screenshots"]]) {
-    const malformed = observation(390, "success") as BrowserObservation & {
+    const malformed = observation(390, "success") as Omit<BrowserObservation, "viewport"> & {
       viewport: { width: number; height?: number };
     };
     delete malformed.viewport.height;
@@ -341,7 +341,7 @@ test("an observation without schemaVersion cannot produce verified evidence", ()
     observation(390, state),
     observation(1440, state),
   ]);
-  const malformed = observations[0] as BrowserObservation & { schemaVersion?: "1.0" };
+  const malformed = observations[0] as Omit<BrowserObservation, "schemaVersion"> & { schemaVersion?: "1.0" };
   delete malformed.schemaVersion;
 
   const result = validateDesignResult({

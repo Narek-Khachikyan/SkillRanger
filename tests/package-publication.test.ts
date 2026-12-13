@@ -39,7 +39,7 @@ test("published tarball contains shared contracts and supports registry install 
   const installers = await import(pathToFileURL(path.join(packageDir, "src/installers/codex.ts")).href) as typeof import("../src/installers/codex.ts");
   const skill = await registry.findSkill("frontend.visual-design-polish", path.join(packageDir, "registry")); assert.ok(skill);
   const projectRoot = path.join(root, "project"); await mkdir(projectRoot, { recursive: true });
-  const input = { projectRoot, targetAgent: "codex", scope: "repo" as const, dryRun: false, mode: "copy" as const };
+  const input = { projectRoot, targetAgent: "codex", scope: "repo" as const, dryRun: false as const, mode: "copy" as const };
   const plan = await installers.getAdapter("codex").planInstall(skill, input);
   assert.ok(plan.writes.some((write) => write.replaceAll("\\", "/").endsWith("references/shared/frontend--browser-evidence.md")));
   await installers.getAdapter("codex").applyInstall(skill, input);

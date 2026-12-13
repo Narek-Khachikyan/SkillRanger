@@ -317,7 +317,7 @@ test("repo installer rejects symlink components in canonical and agent-specific 
     const projectRoot = path.join(root, "project"); const outside = path.join(root, "outside");
     await mkdir(projectRoot); await mkdir(outside); await mkdir(path.dirname(path.join(projectRoot, component)), { recursive: true });
     await symlink(outside, path.join(projectRoot, component), "dir");
-    const input = { projectRoot, targetAgent: "codex", scope: "repo" as const, dryRun: false, mode: "copy" as const };
+    const input = { projectRoot, targetAgent: "codex", scope: "repo" as const, dryRun: false as const, mode: "copy" as const };
     await assert.rejects(adapter.planInstall(skill, input), /symlink component/);
     await assert.rejects(adapter.applyInstall(skill, input), /symlink component/);
     assert.equal(await exists(path.join(outside, "visual-design-polish", "references/shared/frontend--browser-evidence.md")), false);

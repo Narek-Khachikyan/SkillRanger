@@ -82,8 +82,12 @@ test("MCP exposes the project, install, and domain workflow tool set", () => {
 test("frontend brief preserves only explicitly declared states", async () => {
   const definition = mcpTools.find(({ name }) => name === "create_frontend_design_brief");
   assert.ok(definition);
-  assert.equal(definition.inputSchema.required?.includes("requiredStates") ?? false, false);
-  const requiredStates = definition.inputSchema.properties?.requiredStates as {
+  const inputSchema = definition.inputSchema as {
+    required?: string[];
+    properties?: Record<string, unknown>;
+  };
+  assert.equal(inputSchema.required?.includes("requiredStates") ?? false, false);
+  const requiredStates = inputSchema.properties?.requiredStates as {
     minItems?: number;
     items?: { minLength?: number };
   };

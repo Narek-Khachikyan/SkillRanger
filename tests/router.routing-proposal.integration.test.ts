@@ -8,6 +8,7 @@ import { defaultRouterConfig } from "../src/config/index.ts";
 import { initializeRouterContext } from "../src/mcp/router-context.ts";
 import { buildSkillCatalog, inspectSkillCatalog } from "../src/router/catalog.ts";
 import { prepareTask, RouterPrepareError } from "../src/router/prepare.ts";
+import type { RoutingProposalNomination } from "../src/router/routing-proposal.ts";
 import { RouterStore } from "../src/router/store.ts";
 import { validateJsonSchema } from "../src/runtime/strict/json-schema.ts";
 
@@ -119,13 +120,17 @@ const createCrossDomainBundledFixture = async () => {
   return { root, registryRoot, domainsRoot };
 };
 
-const proposalFor = (catalogDigest: string, catalogReceipt: string, nominations = [{
-  skillId: "frontend.motion-design",
-  role: "primary",
-  confidence: 0.99,
-  evidenceText: "make the page delightful",
-}]) => ({
-  schemaVersion: "routing-proposal/1.0",
+const proposalFor = (
+  catalogDigest: string,
+  catalogReceipt: string,
+  nominations: RoutingProposalNomination[] = [{
+    skillId: "frontend.motion-design",
+    role: "primary",
+    confidence: 0.99,
+    evidenceText: "make the page delightful",
+  }],
+) => ({
+  schemaVersion: "routing-proposal/1.0" as const,
   catalogDigest,
   catalogReceipt,
   interpretation: {
