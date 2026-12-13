@@ -58,5 +58,5 @@ export const validateRouterConfig = (input: unknown): RouterConfig => {
   return structuredClone(value) as RouterConfig;
 };
 
-export const canonicalRouterConfig = (config: RouterConfig) => JSON.stringify(canonicalizeJson(config));
+export const canonicalRouterConfig = (config: RouterConfig) => canonicalizeJson(config);
 export const routerConfigDigest = (config: RouterConfig) => `sha256:${createHash("sha256").update(canonicalRouterConfig(config), "utf8").digest("hex")}`;

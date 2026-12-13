@@ -140,10 +140,8 @@ export const executeRunPlan = async (options: ExecuteRunPlanOptions): Promise<Fr
     await mkdir(runDir, { recursive: true });
     const [cmd, ...args] = substituted;
     const result = await runProcess(cmd, args, { cwd: projectRoot, timeoutMs: identity.timeoutMs > 0 ? identity.timeoutMs : undefined });
-    await Promise.all([
-      writeFile(stdoutPath, result.stdout), writeFile(stderrPath, result.stderr),
-      writeFile(path.join(runDir, "task-meta.json"), JSON.stringify({ ...identity, exitCode: result.exitCode, signal: result.signal, durationMs: result.durationMs, expectedArtifacts: requiredArtifactsFor(entry) }, null, 2)),
-    ]);
+    await Promise.all([writeFile(stdoutPath, result.stdout), writeFile(stderrPath, result.stderr)]);
+    await writeFile(path.join(runDir, "task-meta.json"), JSON.stringify({ ...identity, exitCode: result.exitCode, signal: result.signal, durationMs: result.durationMs, expectedArtifacts: requiredArtifactsFor(entry) }, null, 2));
     runs.push(buildRunRecord(entry, runId, meta, identity, cmdLine, { durationMs: result.durationMs, exitCode: result.exitCode, signal: result.signal, artifacts: logArtifacts }));
   }
 
