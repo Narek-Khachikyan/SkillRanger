@@ -5,11 +5,7 @@ export type ExampleScene = {
   state: "success" | "loading" | "empty" | "error";
   title: string;
   primaryAction: string;
-  blocks: Array<{
-    kind: "heading" | "copy" | "action" | "list" | "media" | "status";
-    label: string;
-    emphasis: 1 | 2 | 3;
-  }>;
+  blocks: Array<{ kind: "heading" | "copy" | "action" | "list" | "media" | "status"; label: string; emphasis: 1 | 2 | 3 }>;
   appliedRuleIds: string[];
   violatedRuleIds: string[];
   asset: string;
@@ -24,10 +20,7 @@ export type RecipeExamplePack = {
 };
 
 export type LoadedExampleScene = ExampleScene & { assetPath: string };
-export type LoadedRecipeExamplePack = Omit<RecipeExamplePack, "scenes"> & {
-  sourcePath: string;
-  scenes: LoadedExampleScene[];
-};
+export type LoadedRecipeExamplePack = Omit<RecipeExamplePack, "scenes"> & { sourcePath: string; scenes: LoadedExampleScene[] };
 
 export type RecipeExampleComparison = {
   ok: boolean;

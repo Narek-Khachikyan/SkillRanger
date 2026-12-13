@@ -1,402 +1,213 @@
 import type { ProjectFingerprint } from "../types.ts";
 import type { RoutingContext } from "./context.ts";
-import type { SemanticHint } from "./types.ts";
+import type { DomainCandidate, SemanticHint, TaskProfile, TaskSignalEvidence } from "./types.ts";
 import type { MatchedRoutingSignal } from "./vocabulary/match.ts";
 import { taskSegmentId, type InternalTaskSegment } from "./segmentation.ts";
 import { canonical } from "./canonical.ts";
-import type {
-  DomainCandidate,
-  TaskProfile,
-  TaskSignalEvidence,
-} from "./types.ts";
-import type {
-  TaskAnalyzerDomainMetadata,
-  TaskAnalyzerSkillMetadata,
-} from "./analyzer.ts";
+import type { TaskAnalyzerDomainMetadata, TaskAnalyzerSkillMetadata } from "./analyzer.ts";
 
 export const defaultRouterThresholds = {
-  primaryDomain: 0.45,
-  supportingDomain: 0.40,
-  ambiguityDelta: 0.05,
-  primarySkill: 0.60,
-  companionSkill: 0.54,
-  verificationSkill: 0.52,
-  environmentSkill: 0.50,
+  primaryDomain: 0.45, supportingDomain: 0.40, ambiguityDelta: 0.05,
+  primarySkill: 0.60, companionSkill: 0.54, verificationSkill: 0.52, environmentSkill: 0.50,
 } as const;
 
 export type RouterDomainResolverInput = {
-  profile: TaskProfile;
-  domains: TaskAnalyzerDomainMetadata[];
-  skills: TaskAnalyzerSkillMetadata[];
-  fingerprint?: ProjectFingerprint;
-  availableDomainIds?: Iterable<string>;
-  eligiblePrimaryDomainIds?: Iterable<string>;
-  thresholds?: Partial<typeof defaultRouterThresholds>;
-  routingIntentTags?: string[];
-  routingContext?: RoutingContext;
-  routingSignals?: MatchedRoutingSignal[];
+  profile: TaskProfile; domains: TaskAnalyzerDomainMetadata[]; skills: TaskAnalyzerSkillMetadata[];
+  fingerprint?: ProjectFingerprint; availableDomainIds?: Iterable<string>; eligiblePrimaryDomainIds?: Iterable<string>;
+  thresholds?: Partial<typeof defaultRouterThresholds>; routingIntentTags?: string[];
+  routingContext?: RoutingContext; routingSignals?: MatchedRoutingSignal[];
 };
-
 export type DomainScore = {
-  id: string;
-  projectMatch: number;
-  taskIntentMatch: number;
-  artifactMatch: number;
-  technologyMatch: number;
-  semanticScore: number;
-  domainEligible: boolean;
-  available: boolean;
-  hasEligiblePrimary: boolean;
-  reasons: string[];
-  evidence: TaskSignalEvidence[];
+  id: string; projectMatch: number; taskIntentMatch: number; artifactMatch: number; technologyMatch: number;
+  semanticScore: number; domainEligible: boolean; available: boolean; hasEligiblePrimary: boolean;
+  reasons: string[]; evidence: TaskSignalEvidence[];
 };
-
 export type DomainResolution = {
-  candidates: DomainCandidate[];
-  scores: DomainScore[];
-  primaryDomainId?: string;
-  supportingDomainIds: string[];
-  ambiguousDomainIds: string[];
-  clarificationRequired: boolean;
-  warnings: string[];
+  candidates: DomainCandidate[]; scores: DomainScore[]; primaryDomainId?: string;
+  supportingDomainIds: string[]; ambiguousDomainIds: string[]; clarificationRequired: boolean; warnings: string[];
 };
-
 export type DomainSemanticScoreInput = {
-  projectMatch: number;
-  directTaskIntentMatch: number;
-  hostTaskIntentMatch: number;
-  directArtifactMatch: number;
-  hostArtifactMatch: number;
-  directTechnologyMatch: number;
-  hostTechnologyMatch: number;
-  directProfileDomainConfidence: number;
-  hostProfileDomainConfidence: number;
-  matchingHostSignalKinds: SemanticHint["kind"][];
-  hasDirectDomainEvidence: boolean;
-  hasFingerprintEvidence: boolean;
-  hostSignalsAgree: boolean;
-  hasDirectConflict: boolean;
+  projectMatch: number; directTaskIntentMatch: number; hostTaskIntentMatch: number;
+  directArtifactMatch: number; hostArtifactMatch: number; directTechnologyMatch: number; hostTechnologyMatch: number;
+  directProfileDomainConfidence: number; hostProfileDomainConfidence: number;
+  matchingHostSignalKinds: SemanticHint["kind"][]; hasDirectDomainEvidence: boolean;
+  hasFingerprintEvidence: boolean; hostSignalsAgree: boolean; hasDirectConflict: boolean;
 };
 
-const unit = (value: number) => Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0;
-
-export const combineDomainSemanticScore = (raw: DomainSemanticScoreInput) => {
-  const input = Object.fromEntries(Object.entries(raw).map(([key, value]) => [key, typeof value === "number" ? unit(value) : value])) as unknown as DomainSemanticScoreInput;
-  const hostAllowed = input.hostSignalsAgree && !input.hasDirectConflict;
-  const hostTaskIntentMatch = hostAllowed ? input.hostTaskIntentMatch : 0;
-  const hostProfileDomainConfidence = hostAllowed ? input.hostProfileDomainConfidence : 0;
-  const artifactMatch = Math.max(input.directArtifactMatch, hostAllowed ? input.hostArtifactMatch : 0);
-  const technologyMatch = Math.max(input.directTechnologyMatch, hostAllowed ? input.hostTechnologyMatch : 0);
-  const taskIntentMatch = Math.max(input.directTaskIntentMatch, hostTaskIntentMatch);
-  const weightedScore = 0.45 * input.projectMatch + 0.30 * taskIntentMatch + 0.15 * artifactMatch + 0.10 * technologyMatch;
-  let semanticScore = Math.max(weightedScore, input.directProfileDomainConfidence, hostProfileDomainConfidence);
-  const hostKindCount = new Set(input.matchingHostSignalKinds).size;
-  if (!input.hasDirectDomainEvidence && !input.hasFingerprintEvidence && hostKindCount < 2) semanticScore = Math.min(semanticScore, 0.44);
-  return semanticScore;
-};
-
+const DOMAIN_SIGNAL_KINDS = new Set(["domain", "artifact", "intent", "technology", "quality"]);
+const REQUIREMENT_KINDS = ["action", "artifact", "intent", "technology", "quality"];
+const unit = (v: number) => Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0;
 const unique = (values: Iterable<string>) => [...new Set([...values].map(canonical))];
 
-type WeightedVocabulary = { value: string; weight: number }[];
-
-const weightedMatch = (signals: string[], vocabulary: WeightedVocabulary) => {
-  const signalSet = new Set(signals.map(canonical));
-  return vocabulary.reduce((best, entry) => signalSet.has(canonical(entry.value)) ? Math.max(best, entry.weight) : best, 0);
+export const combineDomainSemanticScore = (raw: DomainSemanticScoreInput) => {
+  const i = Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, typeof v === "number" ? unit(v) : v])) as unknown as DomainSemanticScoreInput;
+  const hostOk = i.hostSignalsAgree && !i.hasDirectConflict;
+  const weighted = 0.45 * i.projectMatch + 0.30 * Math.max(i.directTaskIntentMatch, hostOk ? i.hostTaskIntentMatch : 0) +
+    0.15 * Math.max(i.directArtifactMatch, hostOk ? i.hostArtifactMatch : 0) + 0.10 * Math.max(i.directTechnologyMatch, hostOk ? i.hostTechnologyMatch : 0);
+  let score = Math.max(weighted, i.directProfileDomainConfidence, hostOk ? i.hostProfileDomainConfidence : 0);
+  if (!i.hasDirectDomainEvidence && !i.hasFingerprintEvidence && new Set(i.matchingHostSignalKinds).size < 2) score = Math.min(score, 0.44);
+  return score;
 };
 
-const evidenceFor = (
-  profile: TaskProfile,
-  kind: TaskSignalEvidence["kind"],
-  ids: string[],
-) => profile.evidence.filter((item) =>
-  item.kind === kind && ids.some((id) => canonical(id) === canonical(item.id))
-);
+const weightedMatch = (signals: string[], vocab: Array<{ value: string; weight: number }>) => {
+  const set = new Set(signals.map(canonical));
+  return vocab.reduce((best, e) => set.has(canonical(e.value)) ? Math.max(best, e.weight) : best, 0);
+};
+const unitVocab = (values: string[]) => values.map((value) => ({ value, weight: 1 }));
 
-const domainEvidence = (domain: TaskAnalyzerDomainMetadata, profile: TaskProfile, fingerprint?: ProjectFingerprint) => {
-  const aliases = [domain.id, ...domain.routing.aliases, ...domain.routing.intentTags];
-  const promptDomainEvidence = profile.evidence.filter((item) =>
-    item.kind === "domain" && aliases.some((alias) => canonical(alias) === canonical(item.id)),
-  );
-  const fingerprintDomainEvidence = profile.evidence.filter((item) =>
-    item.source === "fingerprint" && item.kind === "domain" && domain.routing.projectTags.some((tag) => canonical(tag) === canonical(item.id)),
-  );
-  const artifacts = evidenceFor(profile, "artifact", domain.routing.artifactTypes);
-  const technologies = evidenceFor(profile, "technology", domain.routing.technologyTags);
-  const fromFingerprint = fingerprint
-    ? [
-      ...fingerprint.languages,
-      ...fingerprint.frameworks,
-      ...fingerprint.testing,
-      ...fingerprint.infrastructure,
-    ].filter(({ name }) => domain.routing.technologyTags.some((tag) => canonical(tag) === canonical(name)))
-      .map(({ name }) => ({ source: "fingerprint" as const, kind: "technology" as const, id: name }))
-    : [];
-  return [...promptDomainEvidence, ...fingerprintDomainEvidence, ...artifacts, ...technologies, ...fromFingerprint]
-    .filter((item, index, all) => all.findIndex((other) => `${other.source}:${other.kind}:${other.id}` === `${item.source}:${item.kind}:${item.id}`) === index);
+const resolveHostAgreement = (signals?: MatchedRoutingSignal[]) => {
+  const hostOwnerSets = (signals ?? []).filter(({ source }) => source === "host-semantic").map(({ ownerIds }) => ownerIds.filter((id) => id !== "core"));
+  const agreedHostDomain = hostOwnerSets.length && hostOwnerSets.every((o) => o.length === 1 && o[0] === hostOwnerSets[0][0]) ? hostOwnerSets[0][0] : undefined;
+  const directConflict = Boolean(agreedHostDomain && signals?.some((s) =>
+    s.source !== "host-semantic" && s.confidence >= 0.6 && DOMAIN_SIGNAL_KINDS.has(s.kind) &&
+    (() => { const o = s.ownerIds.filter((id) => id !== "core"); return o.length > 0 && !o.includes(agreedHostDomain); })()));
+  return { agreedHostDomain, directConflict };
+};
+
+const domainEvidence = (domain: TaskAnalyzerDomainMetadata, profile: TaskProfile, fp?: ProjectFingerprint) => {
+  const aliases = new Set([domain.id, ...domain.routing.aliases, ...domain.routing.intentTags].map(canonical));
+  const projectTags = new Set(domain.routing.projectTags.map(canonical));
+  const artifactTags = new Set(domain.routing.artifactTypes.map(canonical));
+  const techTags = new Set(domain.routing.technologyTags.map(canonical));
+  const fromProfile = profile.evidence.filter((e) =>
+    (e.kind === "domain" && (aliases.has(canonical(e.id)) || (e.source === "fingerprint" && projectTags.has(canonical(e.id))))) ||
+    (e.kind === "artifact" && artifactTags.has(canonical(e.id))) || (e.kind === "technology" && techTags.has(canonical(e.id))));
+  const fromFp = fp ? [...fp.languages, ...fp.frameworks, ...fp.testing, ...fp.infrastructure]
+    .filter(({ name }) => techTags.has(canonical(name))).map(({ name }) => ({ source: "fingerprint" as const, kind: "technology" as const, id: name })) : [];
+  const seen = new Set<string>();
+  return [...fromProfile, ...fromFp].filter((e) => { const k = `${e.source}:${e.kind}:${e.id}`; return seen.has(k) ? false : (seen.add(k), true); });
 };
 
 const scoreDomain = (
-  domain: TaskAnalyzerDomainMetadata,
-  input: RouterDomainResolverInput,
-  available: Set<string>,
-  eligiblePrimary: Set<string>,
+  domain: TaskAnalyzerDomainMetadata, input: RouterDomainResolverInput,
+  available: Set<string>, eligiblePrimary: Set<string>, hostAgreement: { agreedHostDomain?: string; directConflict: boolean },
 ): DomainScore => {
-  const profile = input.profile;
-  const fingerprint = input.fingerprint;
-  const projectSignals = fingerprint
-    ? [
-      ...fingerprint.projectTypes.map(({ type }) => type),
-      ...fingerprint.languages.map(({ name }) => name),
-      ...fingerprint.frameworks.map(({ name }) => name),
-      ...fingerprint.testing.map(({ name }) => name),
-      ...fingerprint.infrastructure.map(({ name }) => name),
-      ...fingerprint.tags,
-    ]
-    : [];
-  const projectMatch = fingerprint && projectSignals.length > 0
-    ? weightedMatch(projectSignals, domain.routing.projectTags.map((value) => ({ value, weight: 1 })))
-    : 0;
-  const directRoutingSignals = input.routingSignals?.filter(({ source }) => source !== "host-semantic");
-  const signalIds = (kind: MatchedRoutingSignal["kind"]) => directRoutingSignals?.filter((signal) => signal.kind === kind).map(({ id }) => id);
-  const directActions = signalIds("action") ?? profile.actions;
-  const directQualityGoals = signalIds("quality") ?? profile.qualityGoals;
-  const directArtifacts = signalIds("artifact") ?? profile.artifactTypes;
-  const directTechnologies = signalIds("technology") ?? profile.technologies;
-  const directIntents = signalIds("intent") ?? input.routingIntentTags ?? [];
-  const taskSignals = [
-    ...directActions,
-    ...directQualityGoals,
-    ...profile.constraints,
-    ...profile.acceptanceCriteria,
-    ...directArtifacts,
-    ...directTechnologies,
-    ...directIntents,
-    ...profile.evidence.filter(({ source }) => source === "prompt").map(({ id }) => id),
-  ];
-  const domainSkills = input.skills
-    .filter(({ domains }) => domains.some((id) => canonical(id) === canonical(domain.id)))
-  const skillSignals = domainSkills.flatMap(({ intentTags, artifactTypes, technologyTags, qualityGoals }) => [
-      ...intentTags,
-      ...artifactTypes,
-      ...technologyTags,
-      ...qualityGoals,
-    ]);
-  const qualitySkillSignals = domainSkills.flatMap(({ qualityGoals }) => qualityGoals);
+  const { profile, fingerprint: fp } = input;
+  const domainKey = canonical(domain.id);
+  const projectSignals = fp ? [...fp.projectTypes.map((p) => p.type), ...fp.languages.map((p) => p.name), ...fp.frameworks.map((p) => p.name), ...fp.testing.map((p) => p.name), ...fp.infrastructure.map((p) => p.name), ...fp.tags] : [];
+  const projectMatch = projectSignals.length ? weightedMatch(projectSignals, unitVocab(domain.routing.projectTags)) : 0;
+
+  const directSignals = input.routingSignals?.filter(({ source }) => source !== "host-semantic");
+  const sigIds = (kind: MatchedRoutingSignal["kind"]) => directSignals?.filter((s) => s.kind === kind).map(({ id }) => id);
+  const directQuality = sigIds("quality") ?? profile.qualityGoals, directArtifacts = sigIds("artifact") ?? profile.artifactTypes;
+  const directTech = sigIds("technology") ?? profile.technologies, directIntents = sigIds("intent") ?? input.routingIntentTags ?? [];
+  const taskSignals = [...(sigIds("action") ?? profile.actions), ...directQuality, ...profile.constraints, ...profile.acceptanceCriteria, ...directArtifacts, ...directTech, ...directIntents, ...profile.evidence.filter(({ source }) => source === "prompt").map(({ id }) => id)];
+
+  const domainSkills = input.skills.filter(({ domains }) => domains.some((id) => canonical(id) === domainKey));
+  const skillSignals = domainSkills.flatMap(({ intentTags, artifactTypes, technologyTags, qualityGoals }) => [...intentTags, ...artifactTypes, ...technologyTags, ...qualityGoals]);
   const directTaskIntentMatch = Math.max(
-    profile.domains.some(({ id, evidence }) => canonical(id) === canonical(domain.id) && evidence.some(({ source }) => source === "prompt")) ? 1 : 0,
-    weightedMatch(taskSignals, [
-      { value: domain.id, weight: 1 },
-      ...domain.routing.intentTags.map((value) => ({ value, weight: 1 })),
-      ...domain.routing.aliases.map((value) => ({ value, weight: 0.7 })),
-    ]),
-    weightedMatch(directIntents, domain.routing.intentTags.map((value) => ({ value, weight: 1 }))),
-    weightedMatch(directQualityGoals, qualitySkillSignals.map((value) => ({ value, weight: 1 }))),
+    profile.domains.some(({ id, evidence }) => canonical(id) === domainKey && evidence.some(({ source }) => source === "prompt")) ? 1 : 0,
+    weightedMatch(taskSignals, [{ value: domain.id, weight: 1 }, ...unitVocab(domain.routing.intentTags), ...domain.routing.aliases.map((value) => ({ value, weight: 0.7 }))]),
+    weightedMatch(directIntents, unitVocab(domain.routing.intentTags)),
+    weightedMatch(directQuality, unitVocab(domainSkills.flatMap(({ qualityGoals }) => qualityGoals))),
   );
-  const directArtifactMatch = weightedMatch(directArtifacts, domain.routing.artifactTypes.map((value) => ({ value, weight: 1 })));
-  const directTechnologyMatch = weightedMatch(directTechnologies, domain.routing.technologyTags.map((value) => ({ value, weight: 1 })));
-  const profileDomain = profile.domains.find(({ id }) => canonical(id) === canonical(domain.id));
+  const directArtifactMatch = weightedMatch(directArtifacts, unitVocab(domain.routing.artifactTypes));
+  const directTechnologyMatch = weightedMatch(directTech, unitVocab(domain.routing.technologyTags));
+  const profileDomain = profile.domains.find(({ id }) => canonical(id) === domainKey);
   const directProfileDomainConfidence = profileDomain?.evidence.some(({ source }) => source === "prompt") ? profileDomain.confidence : 0;
-  const hasDirectDomainEvidence = directProfileDomainConfidence > 0 || (directRoutingSignals ?? []).some((signal) => {
-    if (!["domain", "artifact", "intent", "technology", "quality"].includes(signal.kind)) return false;
-    return (signal.kind === "domain" && canonical(signal.id) === canonical(domain.id)) ||
-      signal.ownerIds.some((id) => id !== "core" && canonical(id) === canonical(domain.id));
-  });
-  const hostSignals = (input.routingSignals ?? []).filter((signal) => signal.source === "host-semantic" &&
-    ((signal.kind === "domain" && canonical(signal.id) === canonical(domain.id)) || signal.ownerIds.some((id) => canonical(id) === canonical(domain.id))));
+  const hasDirectDomainEvidence = directProfileDomainConfidence > 0 || (directSignals ?? []).some((s) =>
+    DOMAIN_SIGNAL_KINDS.has(s.kind) && ((s.kind === "domain" && canonical(s.id) === domainKey) || s.ownerIds.some((id) => id !== "core" && canonical(id) === domainKey)));
+
+  const hostSignals = (input.routingSignals ?? []).filter((s) => s.source === "host-semantic" && ((s.kind === "domain" && canonical(s.id) === domainKey) || s.ownerIds.some((id) => canonical(id) === domainKey)));
   const hostLane = (kinds: MatchedRoutingSignal["kind"][]) => Math.max(0, ...hostSignals.filter(({ kind }) => kinds.includes(kind)).map(({ confidence }) => confidence));
-  const allHostSignals = (input.routingSignals ?? []).filter(({ source }) => source === "host-semantic");
-  const hostOwnerSets = allHostSignals.map(({ ownerIds }) => ownerIds.filter((id) => id !== "core"));
-  const agreedHostDomain = hostOwnerSets.length > 0 && hostOwnerSets.every((owners) => owners.length === 1 && owners[0] === hostOwnerSets[0][0]) ? hostOwnerSets[0][0] : undefined;
-  const directConflict = Boolean(agreedHostDomain && directRoutingSignals?.some((signal) => {
-    if (signal.confidence < 0.6 || !["domain", "artifact", "intent", "technology", "quality"].includes(signal.kind)) return false;
-    const owners = signal.ownerIds.filter((id) => id !== "core");
-    return owners.length > 0 && !owners.includes(agreedHostDomain);
-  }));
-  const hostTaskIntentMatch = hostLane(["action", "intent", "quality"]);
-  const hostArtifactMatch = hostLane(["artifact"]);
-  const hostTechnologyMatch = hostLane(["technology"]);
-  const hostProfileDomainConfidence = hostLane(["domain"]);
+  const hostTaskIntentMatch = hostLane(["action", "intent", "quality"]), hostArtifactMatch = hostLane(["artifact"]), hostTechnologyMatch = hostLane(["technology"]);
+  const hostOk = hostAgreement.agreedHostDomain === domain.id && !hostAgreement.directConflict;
+
   const semanticScore = combineDomainSemanticScore({
-    projectMatch,
-    directTaskIntentMatch,
-    hostTaskIntentMatch,
-    directArtifactMatch,
-    hostArtifactMatch,
-    directTechnologyMatch,
-    hostTechnologyMatch,
-    directProfileDomainConfidence,
-    hostProfileDomainConfidence,
-    matchingHostSignalKinds: hostSignals.map(({ kind }) => kind).filter((kind): kind is SemanticHint["kind"] => kind !== "constraint" && kind !== "acceptance"),
-    hasDirectDomainEvidence,
-    hasFingerprintEvidence: projectMatch > 0,
-    hostSignalsAgree: agreedHostDomain === domain.id,
-    hasDirectConflict: directConflict,
+    projectMatch, directTaskIntentMatch, hostTaskIntentMatch, directArtifactMatch, hostArtifactMatch,
+    directTechnologyMatch, hostTechnologyMatch, directProfileDomainConfidence, hostProfileDomainConfidence: hostLane(["domain"]),
+    matchingHostSignalKinds: hostSignals.map(({ kind }) => kind).filter((k): k is SemanticHint["kind"] => k !== "constraint" && k !== "acceptance"),
+    hasDirectDomainEvidence, hasFingerprintEvidence: projectMatch > 0,
+    hostSignalsAgree: hostAgreement.agreedHostDomain === domain.id, hasDirectConflict: hostAgreement.directConflict,
   });
-  const hostKindCount = new Set(hostSignals.map(({ kind }) => kind)).size;
-  const hasIndependentEvidence = hasDirectDomainEvidence || projectMatch > 0;
-  const taskIntentMatch = Math.max(directTaskIntentMatch, agreedHostDomain === domain.id && !directConflict ? hostTaskIntentMatch : 0);
-  const domainEligible = taskIntentMatch > 0 || (agreedHostDomain === domain.id && !directConflict &&
-    hostSignals.length > 0 && (hostKindCount >= 2 || hasIndependentEvidence));
-  const artifactMatch = Math.max(directArtifactMatch, agreedHostDomain === domain.id && !directConflict ? hostArtifactMatch : 0);
-  const technologyMatch = Math.max(directTechnologyMatch, agreedHostDomain === domain.id && !directConflict ? hostTechnologyMatch : 0);
-  const hasEligiblePrimary = eligiblePrimary.has(domain.id);
-  const reasons: string[] = [];
-  if (taskIntentMatch > 0) reasons.push(`domain-match:${domain.id}`);
+
+  const taskIntentMatch = Math.max(directTaskIntentMatch, hostOk ? hostTaskIntentMatch : 0);
+  const domainEligible = taskIntentMatch > 0 || (hostOk && hostSignals.length > 0 && (new Set(hostSignals.map(({ kind }) => kind)).size >= 2 || hasDirectDomainEvidence || projectMatch > 0));
   const action = profile.actions.find((id) => domainSkills.some(({ actions }) => actions.includes(id)));
-  if (action) reasons.push(`action-match:${action}`);
-  if (projectMatch > 0) reasons.push(`environment-match:${domain.id}`);
-  const artifact = profile.artifactTypes.find((id) => domain.routing.artifactTypes.some((tag) => canonical(tag) === canonical(id)));
-  if (artifact) reasons.push(`artifact-match:${artifact}`);
-  const technology = profile.technologies.find((id) => domain.routing.technologyTags.some((tag) => canonical(tag) === canonical(id)));
-  if (technology) reasons.push(`technology-match:${technology}`);
-  const quality = profile.qualityGoals.find((id) => skillSignals.some((tag) => canonical(tag) === canonical(id)));
-  if (quality) reasons.push(`quality-goal-match:${quality}`);
+  const artifact = profile.artifactTypes.find((id) => domain.routing.artifactTypes.some((t) => canonical(t) === canonical(id)));
+  const tech = profile.technologies.find((id) => domain.routing.technologyTags.some((t) => canonical(t) === canonical(id)));
+  const quality = profile.qualityGoals.find((id) => skillSignals.some((t) => canonical(t) === canonical(id)));
+  const reasons = [
+    ...(taskIntentMatch > 0 ? [`domain-match:${domain.id}`] : []), ...(action ? [`action-match:${action}`] : []),
+    ...(projectMatch > 0 ? [`environment-match:${domain.id}`] : []), ...(artifact ? [`artifact-match:${artifact}`] : []),
+    ...(tech ? [`technology-match:${tech}`] : []), ...(quality ? [`quality-goal-match:${quality}`] : []),
+  ];
   return {
-    id: domain.id,
-    projectMatch,
-    taskIntentMatch,
-    artifactMatch,
-    technologyMatch,
-    semanticScore,
-    domainEligible,
-    available: available.has(domain.id),
-    hasEligiblePrimary,
-    reasons,
-    evidence: domainEvidence(domain, profile, fingerprint),
+    id: domain.id, projectMatch, taskIntentMatch,
+    artifactMatch: Math.max(directArtifactMatch, hostOk ? hostArtifactMatch : 0),
+    technologyMatch: Math.max(directTechnologyMatch, hostOk ? hostTechnologyMatch : 0),
+    semanticScore, domainEligible, available: available.has(domain.id), hasEligiblePrimary: eligiblePrimary.has(domain.id),
+    reasons, evidence: domainEvidence(domain, profile, fp),
   };
 };
-
-const toCandidate = (score: DomainScore, role: "primary" | "supporting"): DomainCandidate => ({
-  id: score.id,
-  confidence: Number(score.semanticScore.toFixed(3)),
-  role,
-  available: score.available,
-  reasons: score.reasons,
-  evidence: score.evidence,
-});
 
 export const resolveDomains = (input: RouterDomainResolverInput): DomainResolution => {
   const thresholds = { ...defaultRouterThresholds, ...input.thresholds };
   const available = new Set(unique(input.availableDomainIds ?? input.domains.map(({ id }) => id)));
-  const eligiblePrimary = new Set(unique(input.eligiblePrimaryDomainIds ?? input.skills
-    .filter(({ roles }) => roles?.includes("primary") === true)
-    .flatMap(({ domains }) => domains)));
-  const scores = input.domains
-    .map((domain) => scoreDomain(domain, input, available, eligiblePrimary))
-    .sort((left, right) => right.semanticScore - left.semanticScore || left.id.localeCompare(right.id));
-  const hostSignals = (input.routingSignals ?? []).filter(({ source }) => source === "host-semantic");
-  const hostOwnerSets = hostSignals.map(({ ownerIds }) => ownerIds.filter((id) => id !== "core"));
-  const agreedHostDomain = hostOwnerSets.length > 0 && hostOwnerSets.every((owners) => owners.length === 1 && owners[0] === hostOwnerSets[0][0]) ? hostOwnerSets[0][0] : undefined;
-  const directConflict = Boolean(agreedHostDomain && input.routingSignals?.some((signal) => {
-    if (signal.source === "host-semantic" || signal.confidence < 0.6 ||
-      !["domain", "artifact", "intent", "technology", "quality"].includes(signal.kind)) return false;
-    const owners = signal.ownerIds.filter((id) => id !== "core");
-    return owners.length > 0 && !owners.includes(agreedHostDomain);
-  }));
-  const warnings = directConflict && agreedHostDomain ? [`host-semantic-conflict:${agreedHostDomain}`] : [];
-  const eligible = scores.filter(({ available: isAvailable }) => isAvailable);
-  const primaryPool = eligible.filter(({ semanticScore, hasEligiblePrimary, domainEligible }) =>
-    hasEligiblePrimary && semanticScore + Number.EPSILON >= thresholds.primaryDomain &&
-    domainEligible,
-  );
-  const top = primaryPool[0];
-  const second = primaryPool[1];
-  const projectEvidence = (top?.projectMatch ?? 0) > 0 || (second?.projectMatch ?? 0) > 0;
-  const topDomain = input.domains.find(({ id }) => id === top?.id);
-  const secondDomain = input.domains.find(({ id }) => id === second?.id);
-  const incompatibleSurfaces = top && second && topDomain?.targetSurface !== undefined && secondDomain?.targetSurface !== undefined
-    ? canonical(topDomain.targetSurface) !== canonical(secondDomain.targetSurface)
-    : false;
-  const ambiguousDomainIds = top && second && incompatibleSurfaces && top.semanticScore - second.semanticScore <= thresholds.ambiguityDelta && !projectEvidence
-    ? [top.id, second.id]
-    : [];
-  const supportingDomainIds = eligible
-    .filter(({ id, semanticScore }) => id !== top?.id && semanticScore + Number.EPSILON >= thresholds.supportingDomain)
-    .map(({ id }) => id);
-  const primaryDomainId = ambiguousDomainIds.length > 0 ? undefined : top?.id;
-  const candidates = scores
-    .filter(({ id, semanticScore, available: isAvailable }) =>
-      isAvailable && (semanticScore + Number.EPSILON >= thresholds.supportingDomain || ambiguousDomainIds.includes(id)),
-    )
-    .map((score) => toCandidate(score, score.id === primaryDomainId ? "primary" : "supporting"));
-  return {
-    candidates,
-    scores,
-    primaryDomainId,
-    supportingDomainIds,
-    ambiguousDomainIds,
-    clarificationRequired: ambiguousDomainIds.length > 0,
-    warnings,
-  };
+  const eligiblePrimary = new Set(unique(input.eligiblePrimaryDomainIds ?? input.skills.filter(({ roles }) => roles?.includes("primary")).flatMap(({ domains }) => domains)));
+  const hostAgreement = resolveHostAgreement(input.routingSignals);
+  const scores = input.domains.map((d) => scoreDomain(d, input, available, eligiblePrimary, hostAgreement))
+    .sort((a, b) => b.semanticScore - a.semanticScore || a.id.localeCompare(b.id));
+  const warnings = hostAgreement.directConflict && hostAgreement.agreedHostDomain ? [`host-semantic-conflict:${hostAgreement.agreedHostDomain}`] : [];
+  const eligible = scores.filter(({ available: ok }) => ok);
+  const [top, second] = eligible.filter(({ semanticScore, hasEligiblePrimary, domainEligible }) => hasEligiblePrimary && semanticScore + Number.EPSILON >= thresholds.primaryDomain && domainEligible);
+  const topDom = input.domains.find(({ id }) => id === top?.id), secDom = input.domains.find(({ id }) => id === second?.id);
+  const incompatibleSurfaces = Boolean(top && second && topDom?.targetSurface !== undefined && secDom?.targetSurface !== undefined && canonical(topDom.targetSurface) !== canonical(secDom.targetSurface));
+  const ambiguousDomainIds = top && second && incompatibleSurfaces && top.semanticScore - second.semanticScore <= thresholds.ambiguityDelta && !(top.projectMatch > 0 || second.projectMatch > 0) ? [top.id, second.id] : [];
+  const primaryDomainId = ambiguousDomainIds.length ? undefined : top?.id;
+  const supportingDomainIds = eligible.filter(({ id, semanticScore }) => id !== top?.id && semanticScore + Number.EPSILON >= thresholds.supportingDomain).map(({ id }) => id);
+  const candidates: DomainCandidate[] = scores
+    .filter(({ id, semanticScore, available: ok }) => ok && (semanticScore + Number.EPSILON >= thresholds.supportingDomain || ambiguousDomainIds.includes(id)))
+    .map((s) => ({ id: s.id, confidence: Number(s.semanticScore.toFixed(3)), role: s.id === primaryDomainId ? "primary" : "supporting", available: s.available, reasons: s.reasons, evidence: s.evidence }));
+  return { candidates, scores, primaryDomainId, supportingDomainIds, ambiguousDomainIds, clarificationRequired: ambiguousDomainIds.length > 0, warnings };
 };
 
 export const normalizeDomainAlias = (value: string, domains: TaskAnalyzerDomainMetadata[]) => {
-  const normalized = canonical(value);
-  return domains.find((domain) =>
-    [domain.id, ...domain.routing.aliases].some((alias) => canonical(alias) === normalized),
-  )?.id;
+  const norm = canonical(value);
+  return domains.find((d) => [d.id, ...d.routing.aliases].some((a) => canonical(a) === norm))?.id;
 };
 
 export const resolveTaskSegments = (input: {
-  segments: InternalTaskSegment[];
-  profile: TaskProfile;
-  domains: TaskAnalyzerDomainMetadata[];
-  skills: TaskAnalyzerSkillMetadata[];
-  fingerprint?: ProjectFingerprint;
-  availableDomainIds: string[];
+  segments: InternalTaskSegment[]; profile: TaskProfile; domains: TaskAnalyzerDomainMetadata[];
+  skills: TaskAnalyzerSkillMetadata[]; fingerprint?: ProjectFingerprint; availableDomainIds: string[];
 }) => {
   if (input.segments.length < 2) return [];
-  const resolved = input.segments.map((segment): InternalTaskSegment => {
-    const ids = (kind: InternalTaskSegment["requirements"][number]["kind"]) => segment.requirements.filter((requirement) => requirement.kind === kind).map(({ id }) => id);
+  const resolved = input.segments.map((seg): InternalTaskSegment => {
+    const ids = (kind: InternalTaskSegment["requirements"][number]["kind"]) => seg.requirements.filter((r) => r.kind === kind).map(({ id }) => id);
     const directDomainIds = new Set([
-      ...segment.explicitDomainIds,
-      ...segment.matchedSignals.flatMap((signal) => {
-        if (!["artifact", "intent", "technology", "quality"].includes(signal.kind)) return [];
-        const owners = signal.ownerIds.filter((id) => id !== "core");
-        return owners.length === 1 ? owners : [];
-      }),
+      ...seg.explicitDomainIds,
+      ...seg.matchedSignals.flatMap((s) => ["artifact", "intent", "technology", "quality"].includes(s.kind) ? (() => { const o = s.ownerIds.filter((id) => id !== "core"); return o.length === 1 ? o : []; })() : []),
     ]);
     const segmentProfile: TaskProfile = {
-      ...input.profile,
-      normalizedGoal: segment.requirements.map(({ kind, id }) => `${kind}:${id}`).join(" "),
-      actions: ids("action") as TaskProfile["actions"],
-      artifactTypes: ids("artifact"),
-      technologies: ids("technology"),
-      qualityGoals: ids("quality"),
-      constraints: [],
-      acceptanceCriteria: [],
-      domains: segment.candidateDomainIds.map((id, index) => ({ id, confidence: directDomainIds.has(id) ? 0.7 : 0.45, role: index === 0 ? "primary" as const : "supporting" as const, available: input.availableDomainIds.includes(id), reasons: [`domain-match:${id}`], evidence: directDomainIds.has(id) ? [{ source: "prompt" as const, kind: "domain" as const, id }] : [] })),
-      subtasks: [],
-      evidence: segment.matchedSignals.flatMap((signal) => signal.kind === "intent" ? [] : [{ source: "prompt" as const, kind: signal.kind, id: signal.id }]),
+      ...input.profile, normalizedGoal: seg.requirements.map(({ kind, id }) => `${kind}:${id}`).join(" "),
+      actions: ids("action") as TaskProfile["actions"], artifactTypes: ids("artifact"), technologies: ids("technology"), qualityGoals: ids("quality"),
+      constraints: [], acceptanceCriteria: [], subtasks: [],
+      domains: seg.candidateDomainIds.map((id, i) => ({
+        id, confidence: directDomainIds.has(id) ? 0.7 : 0.45, role: i === 0 ? "primary" : "supporting",
+        available: input.availableDomainIds.includes(id), reasons: [`domain-match:${id}`],
+        evidence: directDomainIds.has(id) ? [{ source: "prompt", kind: "domain", id }] : [],
+      })),
+      evidence: seg.matchedSignals.flatMap((s) => s.kind === "intent" ? [] : [{ source: "prompt" as const, kind: s.kind, id: s.id }]),
     };
-    const resolution = resolveDomains({
-      profile: segmentProfile,
-      domains: input.domains,
-      skills: input.skills,
-      fingerprint: input.fingerprint,
-      availableDomainIds: input.availableDomainIds,
-      eligiblePrimaryDomainIds: input.availableDomainIds,
-      routingIntentTags: ids("intent"),
-      routingSignals: segment.matchedSignals,
+    const res = resolveDomains({
+      profile: segmentProfile, domains: input.domains, skills: input.skills, fingerprint: input.fingerprint,
+      availableDomainIds: input.availableDomainIds, eligiblePrimaryDomainIds: input.availableDomainIds,
+      routingIntentTags: ids("intent"), routingSignals: seg.matchedSignals,
     });
-    const candidateDomainIds = resolution.primaryDomainId
-      ? [resolution.primaryDomainId, ...resolution.candidates.map(({ id }) => id).filter((id) => id !== resolution.primaryDomainId)]
-      : resolution.ambiguousDomainIds;
-    const value = { ...segment, primaryDomainId: resolution.primaryDomainId, candidateDomainIds };
+    const candidateDomainIds = res.primaryDomainId ? [res.primaryDomainId, ...res.candidates.map(({ id }) => id).filter((id) => id !== res.primaryDomainId)] : res.ambiguousDomainIds;
+    const value = { ...seg, primaryDomainId: res.primaryDomainId, candidateDomainIds };
     return { ...value, id: taskSegmentId(value) };
   });
   if (resolved.some(({ primaryDomainId }) => primaryDomainId === undefined)) return [];
   const grouped = new Map<string, InternalTaskSegment[]>();
-  for (const segment of resolved) grouped.set(segment.primaryDomainId!, [...(grouped.get(segment.primaryDomainId!) ?? []), segment]);
+  for (const seg of resolved) grouped.set(seg.primaryDomainId!, [...(grouped.get(seg.primaryDomainId!) ?? []), seg]);
   if (grouped.size < 2) return [];
   return [...grouped].map(([primaryDomainId, segments]) => {
-    const requirementKinds = ["action", "artifact", "intent", "technology", "quality"];
-    const requirements = [...new Map(segments.flatMap(({ requirements }) => requirements).map((requirement) => [`${requirement.kind}:${requirement.id}`, requirement])).values()]
-      .sort((left, right) => requirementKinds.indexOf(left.kind) - requirementKinds.indexOf(right.kind) || left.id.localeCompare(right.id));
+    const requirements = [...new Map(segments.flatMap(({ requirements }) => requirements).map((r) => [`${r.kind}:${r.id}`, r])).values()]
+      .sort((a, b) => REQUIREMENT_KINDS.indexOf(a.kind) - REQUIREMENT_KINDS.indexOf(b.kind) || a.id.localeCompare(b.id));
     const candidateDomainIds = [primaryDomainId, ...unique(segments.flatMap(({ candidateDomainIds }) => candidateDomainIds).filter((id) => id !== primaryDomainId))];
-    const value = { ...segments[0], requirements, candidateDomainIds, primaryDomainId };
     return {
-      id: taskSegmentId(value),
+      id: taskSegmentId({ ...segments[0], requirements, candidateDomainIds, primaryDomainId }),
       normalizedGoal: requirements.map(({ kind, id }) => `${kind}:${id}`).join(" "),
       actions: requirements.filter(({ kind }) => kind === "action").map(({ id }) => id) as TaskProfile["actions"],
       artifactTypes: requirements.filter(({ kind }) => kind === "artifact").map(({ id }) => id),

@@ -1,43 +1,20 @@
 import type { VerificationFinding } from "../../../runtime/types.ts";
-import type {
-  DesignCapabilityConstraints,
-  DesignCapabilityProfile,
-  DesignChangeMode,
-  DesignExecutionPolicy,
-} from "./policy-types.ts";
+import type { DesignCapabilityConstraints, DesignCapabilityProfile, DesignChangeMode, DesignExecutionPolicy } from "./policy-types.ts";
 import type { DesignDirection } from "./types.ts";
 import { loadDesignRuleLibrarySync } from "./library.ts";
 import { defaultDiversificationCount } from "./identity-fingerprint.ts";
+import { makeFinding } from "./validate-utils.ts";
 
 const compositionRank = { preserve: 0, "recipe-layouts": 1, free: 2 } as const;
 const primitiveRank = { "existing-only": 0, "local-variants": 1, "new-primitives": 2 } as const;
-const implementationStrategyRank = { "verified-patterns-only": 0, "patterns-preferred": 1, free: 2 } as const;
+const strategyRank = { "verified-patterns-only": 0, "patterns-preferred": 1, free: 2 } as const;
 
-const strictest = <T extends string>(left: T, right: T, rank: Record<T, number>) =>
-  rank[left] <= rank[right] ? left : right;
+const strictest = <T extends string>(a: T, b: T, rank: Record<T, number>) => (rank[a] <= rank[b] ? a : b);
 
 const configuredCapability: Record<DesignCapabilityProfile, DesignCapabilityConstraints> = {
-  constrained: {
-    id: "configured-constrained",
-    maxVariants: 1,
-    maxCompositionFreedom: "preserve",
-    maxPrimitiveFreedom: "existing-only",
-    implementationStrategy: "verified-patterns-only",
-  },
-  standard: {
-    id: "configured-standard",
-    maxVariants: 2,
-    maxCompositionFreedom: "recipe-layouts",
-    maxPrimitiveFreedom: "local-variants",
-    implementationStrategy: "patterns-preferred",
-  },
-  advanced: {
-    id: "configured-advanced",
-    maxVariants: 3,
-    maxCompositionFreedom: "free",
-    maxPrimitiveFreedom: "new-primitives",
-    implementationStrategy: "free",
-  },
+  constrained: { id: "configured-constrained", maxVariants: 1, maxCompositionFreedom: "preserve", maxPrimitiveFreedom: "existing-only", implementationStrategy: "verified-patterns-only" },
+  standard: { id: "configured-standard", maxVariants: 2, maxCompositionFreedom: "recipe-layouts", maxPrimitiveFreedom: "local-variants", implementationStrategy: "patterns-preferred" },
+  advanced: { id: "configured-advanced", maxVariants: 3, maxCompositionFreedom: "free", maxPrimitiveFreedom: "new-primitives", implementationStrategy: "free" },
 };
 
 export const resolveDesignExecutionPolicy = (input: {
@@ -48,10 +25,7 @@ export const resolveDesignExecutionPolicy = (input: {
   requiredStates?: string[];
   diversificationCount?: number;
 }): DesignExecutionPolicy => {
-  if (input.rankedRecipeIds.length === 0) {
-    throw new Error("policy resolution requires at least one ranked recipe");
-  }
-
+  if (input.rankedRecipeIds.length === 0) throw new Error("policy resolution requires at least one ranked recipe");
   const profile = input.profile ?? input.capability?.profile ?? "constrained";
   const downgradeReasons: string[] = [];
   let effectiveMode = input.mode;
@@ -63,24 +37,14 @@ export const resolveDesignExecutionPolicy = (input: {
     downgradeReasons.push("reimagine requires advanced capability");
   }
 
-  const profileVariantLimit: 1 | 2 | 3 = effectiveMode === "repair" || effectiveMode === "refine"
-    ? 1
-    : profile === "advanced" || profile === "standard" ? 3 : 1;
-  const capability = input.capability ?? (input.profile
-    ? configuredCapability[profile]
-    : { ...configuredCapability.constrained, id: "unknown-constrained-default" });
-  const allowedByCapability = capability.allowedRecipeIds?.filter((id) => input.rankedRecipeIds.includes(id));
-  if (capability.allowedRecipeIds !== undefined && allowedByCapability?.length === 0) {
+  const profileLimit: 1 | 2 | 3 = effectiveMode === "repair" || effectiveMode === "refine" ? 1 : profile === "constrained" ? 1 : 3;
+  const capability = input.capability ?? (input.profile ? configuredCapability[profile] : { ...configuredCapability.constrained, id: "unknown-constrained-default" });
+  const allowedByCap = capability.allowedRecipeIds?.filter((id) => input.rankedRecipeIds.includes(id));
+  if (capability.allowedRecipeIds !== undefined && allowedByCap?.length === 0) {
     throw new Error("capability allowedRecipeIds do not include any ranked recipe");
   }
-  const recipePool = allowedByCapability ?? input.rankedRecipeIds;
-  const variantLimit = Math.min(
-    profileVariantLimit,
-    configuredCapability[profile].maxVariants,
-    capability.maxVariants,
-  ) as 1 | 2 | 3;
-  const profileComposition = profile === "advanced" ? "free" : profile === "standard" ? "recipe-layouts" : "preserve";
-  const profilePrimitives = profile === "advanced" ? "new-primitives" : profile === "standard" ? "local-variants" : "existing-only";
+  const variantLimit = Math.min(profileLimit, configuredCapability[profile].maxVariants, capability.maxVariants) as 1 | 2 | 3;
+  const cfg = configuredCapability[profile];
 
   return {
     schemaVersion: "1.0",
@@ -91,19 +55,15 @@ export const resolveDesignExecutionPolicy = (input: {
     downgradeReasons,
     variantLimit,
     recipeSelection: variantLimit === 1 ? "top-only" : profile === "advanced" ? "open-with-evidence" : "ranked-set",
-    allowedRecipeIds: recipePool.slice(0, variantLimit),
+    allowedRecipeIds: (allowedByCap ?? input.rankedRecipeIds).slice(0, variantLimit),
     freedoms: {
-      composition: strictest(profileComposition, capability.maxCompositionFreedom, compositionRank),
+      composition: strictest(cfg.maxCompositionFreedom, capability.maxCompositionFreedom, compositionRank),
       visualLanguage: profile === "constrained" ? "preserve" : profile === "standard" ? "rule-bound" : "free",
-      primitives: strictest(profilePrimitives, capability.maxPrimitiveFreedom, primitiveRank),
+      primitives: strictest(cfg.maxPrimitiveFreedom, capability.maxPrimitiveFreedom, primitiveRank),
       tokens: profile === "constrained" ? "existing-only" : profile === "standard" ? "role-library" : "new-role-system",
       motion: profile === "constrained" ? "preserve" : profile === "standard" ? "bounded" : "free",
     },
-    implementationStrategy: strictest(
-      configuredCapability[profile].implementationStrategy,
-      capability.implementationStrategy,
-      implementationStrategyRank,
-    ),
+    implementationStrategy: strictest(cfg.implementationStrategy, capability.implementationStrategy, strategyRank),
     requiredRuleFamilies: ["typography", "layout", "responsive", "color", "state", "signature-move"],
     structuredDirectionRequired: true,
     independentCriticRequired: true,
@@ -112,24 +72,12 @@ export const resolveDesignExecutionPolicy = (input: {
     requiredViewports: [390, 768, 1440],
     requiredStates: [...new Set(input.requiredStates ?? [])],
     diversificationCount: Number.isInteger(input.diversificationCount) && input.diversificationCount! >= 1
-      ? input.diversificationCount!
-      : defaultDiversificationCount,
+      ? input.diversificationCount! : defaultDiversificationCount,
   };
 };
 
-const finding = (input: {
-  code: string;
-  message: string;
-  evidence: string[];
-  remediation: string;
-}): VerificationFinding => ({
-  id: input.code,
-  source: "frontend.design-policy",
-  severity: "high",
-  gate: "hard",
-  autofixable: false,
-  ...input,
-});
+const policyFinding = (code: string, message: string, evidence: string[], remediation: string) =>
+  makeFinding("frontend.design-policy", code, "high", "hard", message, remediation, evidence);
 
 export const validateImplementationPrerequisites = (input: {
   policy: DesignExecutionPolicy;
@@ -139,47 +87,20 @@ export const validateImplementationPrerequisites = (input: {
 }): VerificationFinding[] => {
   const findings: VerificationFinding[] = [];
   if (input.directions.length !== input.policy.variantLimit) {
-    findings.push(finding({
-      code: "structured-direction-missing",
-      message: `Expected ${input.policy.variantLimit} structured design direction(s), received ${input.directions.length}.`,
-      evidence: input.directions.map((direction) => direction.recipeId),
-      remediation: "Create one structured direction for every allowed variant.",
-    }));
+    findings.push(policyFinding("structured-direction-missing", `Expected ${input.policy.variantLimit} structured design direction(s), received ${input.directions.length}.`, input.directions.map((d) => d.recipeId), "Create one structured direction for every allowed variant."));
   }
-
-  const disallowedRecipeIds = input.directions
-    .map((direction) => direction.recipeId)
-    .filter((recipeId) => !input.policy.allowedRecipeIds.includes(recipeId));
-  if (disallowedRecipeIds.length > 0) {
-    findings.push(finding({
-      code: "disallowed-recipe-selection",
-      message: "A structured direction uses a recipe outside the resolved policy.",
-      evidence: disallowedRecipeIds,
-      remediation: "Select directions only from policy.allowedRecipeIds.",
-    }));
+  const disallowed = input.directions.map((d) => d.recipeId).filter((id) => !input.policy.allowedRecipeIds.includes(id));
+  if (disallowed.length > 0) {
+    findings.push(policyFinding("disallowed-recipe-selection", "A structured direction uses a recipe outside the resolved policy.", disallowed, "Select directions only from policy.allowedRecipeIds."));
   }
-
-  const selectedRules = loadDesignRuleLibrarySync().rules.filter((rule) => input.selectedRuleIds.includes(rule.id));
+  const reqCount = input.policy.requiredRuleFamilies.length;
+  const selectedRules = loadDesignRuleLibrarySync().rules.filter((r) => input.selectedRuleIds.includes(r.id));
   const selectedFamilies = new Set(selectedRules.map(({ family }) => family));
-  const selectedRulesComplete = input.selectedRuleIds.length === input.policy.requiredRuleFamilies.length &&
-    new Set(input.selectedRuleIds).size === input.policy.requiredRuleFamilies.length &&
-    selectedRules.length === input.policy.requiredRuleFamilies.length &&
-    input.policy.requiredRuleFamilies.every((family) => selectedFamilies.has(family));
-  if (input.policy.implementationStrategy === "verified-patterns-only" && !selectedRulesComplete) {
-    findings.push(finding({
-      code: "verified-pattern-selection-missing",
-      message: "Verified-patterns-only implementation requires one selected rule from every required family.",
-      evidence: input.selectedRuleIds,
-      remediation: "Select six unique verified rules covering typography, layout, responsive, color, state, and signature-move.",
-    }));
-  }
-  if (input.policy.implementationStrategy === "verified-patterns-only" && input.implementationKind === "arbitrary-jsx-css") {
-    findings.push(finding({
-      code: "implementation-strategy-violation",
-      message: "Arbitrary JSX/CSS is not allowed under the verified-patterns-only strategy.",
-      evidence: [input.implementationKind],
-      remediation: "Implement with the selected verified patterns.",
-    }));
+  const complete = input.selectedRuleIds.length === reqCount && new Set(input.selectedRuleIds).size === reqCount
+    && selectedRules.length === reqCount && input.policy.requiredRuleFamilies.every((f) => selectedFamilies.has(f));
+  if (input.policy.implementationStrategy === "verified-patterns-only") {
+    if (!complete) findings.push(policyFinding("verified-pattern-selection-missing", "Verified-patterns-only implementation requires one selected rule from every required family.", input.selectedRuleIds, "Select six unique verified rules covering typography, layout, responsive, color, state, and signature-move."));
+    if (input.implementationKind === "arbitrary-jsx-css") findings.push(policyFinding("implementation-strategy-violation", "Arbitrary JSX/CSS is not allowed under the verified-patterns-only strategy.", [input.implementationKind], "Implement with the selected verified patterns."));
   }
   return findings;
 };

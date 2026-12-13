@@ -4,20 +4,15 @@ export const parseAdapterCommandTemplate = (template: string) => {
   const args: string[] = [];
   let current = "";
   let quote: string | undefined;
-  for (const character of template) {
+  for (const ch of template) {
     if (quote) {
-      if (character === quote) quote = undefined;
-      else current += character;
-    } else if (character === "'" || character === '"') {
-      quote = character;
-    } else if (/\s/.test(character)) {
-      if (current) {
-        args.push(current);
-        current = "";
-      }
-    } else {
-      current += character;
-    }
+      if (ch === quote) quote = undefined;
+      else current += ch;
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+    } else if (/\s/.test(ch)) {
+      if (current) { args.push(current); current = ""; }
+    } else current += ch;
   }
   if (quote) throw new Error("Browser adapter command contains an unterminated quote.");
   if (current) args.push(current);
@@ -27,21 +22,13 @@ export const parseAdapterCommandTemplate = (template: string) => {
 
 const runAdapter = (command: string, args: string[], cwd?: string, timeoutMs?: number): Promise<string> =>
   new Promise((resolve, reject) => {
-    const child = spawn(command, args, {
-      cwd,
-      shell: false,
-      stdio: ["ignore", "pipe", "pipe"],
-      timeout: timeoutMs,
-    });
+    const child = spawn(command, args, { cwd, shell: false, stdio: ["ignore", "pipe", "pipe"], timeout: timeoutMs });
     let stdout = "";
     let stderr = "";
-    child.stdout.on("data", (chunk: Buffer) => { stdout += chunk.toString("utf8"); });
-    child.stderr.on("data", (chunk: Buffer) => { stderr += chunk.toString("utf8"); });
+    child.stdout.on("data", (c: Buffer) => { stdout += c.toString("utf8"); });
+    child.stderr.on("data", (c: Buffer) => { stderr += c.toString("utf8"); });
     child.once("error", reject);
-    child.once("close", (code) => {
-      if (code === 0) resolve(stdout);
-      else reject(new Error(`Browser adapter exited with ${code ?? "no code"}: ${stderr.trim()}`));
-    });
+    child.once("close", (code) => code === 0 ? resolve(stdout) : reject(new Error(`Browser adapter exited with ${code ?? "no code"}: ${stderr.trim()}`)));
   });
 
 export const executeAdapterJson = async (input: {
@@ -50,17 +37,8 @@ export const executeAdapterJson = async (input: {
   cwd?: string;
   timeoutMs?: number;
 }): Promise<unknown> => {
-  const substituted = parseAdapterCommandTemplate(input.commandTemplate).map((argument) =>
-    Object.entries(input.replacements).reduce(
-      (result, [placeholder, replacement]) => result.replaceAll(placeholder, replacement),
-      argument,
-    ),
-  );
-  const [command, ...args] = substituted;
+  const [command, ...args] = parseAdapterCommandTemplate(input.commandTemplate).map((arg) =>
+    Object.entries(input.replacements).reduce((res, [k, v]) => res.replaceAll(k, v), arg));
   const stdout = await runAdapter(command, args, input.cwd, input.timeoutMs);
-  try {
-    return JSON.parse(stdout) as unknown;
-  } catch {
-    throw new Error("Browser adapter returned invalid JSON.");
-  }
+  try { return JSON.parse(stdout) as unknown; } catch { throw new Error("Browser adapter returned invalid JSON."); }
 };

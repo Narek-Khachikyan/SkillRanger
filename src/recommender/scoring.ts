@@ -1,9 +1,4 @@
-import type {
-  ProjectFingerprint,
-  Recommendation,
-  RegistrySkill,
-  SkillLane,
-} from "../types.ts";
+import type { ProjectFingerprint, Recommendation, RegistrySkill, SkillLane } from "../types.ts";
 
 export type SkillFeatureVector = {
   skill: RegistrySkill;
@@ -28,32 +23,10 @@ export type SkillFeatureVector = {
 };
 
 export type SharedScoreFeatures = Pick<SkillFeatureVector,
-  | "stackMatch"
-  | "userIntentMatch"
-  | "effectiveQualityScore"
-  | "securityScore"
-  | "freshnessScore"
-  | "compatibilityScore"
-  | "duplicatePenalty"
-  | "evaluationPenalty"
-  | "laneAdjustment"
-  | "skillAdjustment"
+  | "stackMatch" | "userIntentMatch" | "effectiveQualityScore" | "securityScore"
+  | "freshnessScore" | "compatibilityScore" | "duplicatePenalty" | "evaluationPenalty"
+  | "laneAdjustment" | "skillAdjustment"
 >;
-
-export const scoreSharedFeatures = (features: SharedScoreFeatures) => {
-  const score =
-    0.3 * features.stackMatch +
-    0.2 * features.userIntentMatch +
-    0.15 * features.effectiveQualityScore +
-    0.15 * features.securityScore +
-    0.08 * features.freshnessScore +
-    0.07 * features.compatibilityScore -
-    0.02 * features.duplicatePenalty -
-    features.evaluationPenalty +
-    features.laneAdjustment +
-    features.skillAdjustment;
-  return Number(clamp(score).toFixed(3));
-};
 
 export type BuildSkillFeatureVectorInput = {
   fingerprint: ProjectFingerprint;
@@ -67,23 +40,23 @@ export type BuildSkillFeatureVectorInput = {
   skillAdjustment?: number;
 };
 
-const clamp = (value: number) => Math.max(0, Math.min(1, value));
+const clamp = (v: number) => Math.max(0, Math.min(1, v));
+const rounded = (v: number) => Number(v.toFixed(3));
+
+export const scoreSharedFeatures = (f: SharedScoreFeatures) =>
+  rounded(clamp(
+    0.3 * f.stackMatch + 0.2 * f.userIntentMatch + 0.15 * f.effectiveQualityScore +
+    0.15 * f.securityScore + 0.08 * f.freshnessScore + 0.07 * f.compatibilityScore -
+    0.02 * f.duplicatePenalty - f.evaluationPenalty + f.laneAdjustment + f.skillAdjustment,
+  ));
 
 const tokenize = (input: string) =>
-  new Set(
-    input
-      .toLowerCase()
-      .split(/[^\p{L}\p{N}+.#-]+/u)
-      .map((part) => part.trim())
-      .map((part) => part.replace(/^[.,:;!?()[\]{}"']+|[.,:;!?()[\]{}"']+$/g, ""))
-      .filter(Boolean),
-  );
+  new Set(input.toLowerCase().split(/[^\p{L}\p{N}+.#-]+/u).map((p) => p.trim().replace(/^[.,:;!?()[\]{}"']+|[.,:;!?()[\]{}"']+$/g, "")).filter(Boolean));
 
 const overlapScore = (left: string[], right: string[]) => {
   if (right.length === 0) return 0;
-  const leftSet = new Set(left.map((item) => item.toLowerCase()));
-  const hits = right.filter((item) => leftSet.has(item.toLowerCase())).length;
-  return hits / right.length;
+  const set = new Set(left.map((s) => s.toLowerCase()));
+  return right.filter((s) => set.has(s.toLowerCase())).length / right.length;
 };
 
 export const scoreFreshness = (date: string | undefined, routingDate: string) => {
@@ -92,191 +65,118 @@ export const scoreFreshness = (date: string | undefined, routingDate: string) =>
   const routed = Date.parse(`${routingDate}T00:00:00.000Z`);
   if (Number.isNaN(reviewed) || Number.isNaN(routed)) return 0.5;
   const ageDays = (routed - reviewed) / 86_400_000;
-  if (ageDays <= 180) return 1;
-  if (ageDays <= 540) return 0.75;
-  return 0.45;
+  return ageDays <= 180 ? 1 : ageDays <= 540 ? 0.75 : 0.45;
 };
 
 export const orderScoredCandidates = <T>(
   candidates: T[],
-  score: (candidate: T) => number,
-  identity: (candidate: T) => string,
-  quality: (candidate: T) => number = () => 0,
-) => [...candidates].sort((left, right) =>
-  score(right) - score(left) || quality(right) - quality(left) || identity(left).localeCompare(identity(right)),
-);
-
-const fieldTokens = (values: string[]) => tokenize(values.join(" "));
+  score: (c: T) => number,
+  identity: (c: T) => string,
+  quality: (c: T) => number = () => 0,
+) => [...candidates].sort((a, b) => score(b) - score(a) || quality(b) - quality(a) || identity(a).localeCompare(identity(b)));
 
 const intentScore = (skill: RegistrySkill, intent?: string) => {
   if (!intent) return 0.5;
   const tokens = tokenize(intent);
   if (tokens.size === 0) return 0.5;
-  const identityTokens = fieldTokens([
-    skill.manifest.id,
-    skill.manifest.name,
-    skill.manifest.displayName,
-  ]);
-  const taskTokens = fieldTokens(skill.manifest.taskTags);
-  const stackTokens = fieldTokens(skill.manifest.stackTags);
-  const descriptionTokens = fieldTokens([skill.manifest.description]);
+  const m = skill.manifest;
+  const idT = tokenize([m.id, m.name, m.displayName].join(" "));
+  const taskT = tokenize(m.taskTags.join(" "));
+  const stackT = tokenize(m.stackTags.join(" "));
+  const descT = tokenize(m.description);
   let score = 0;
-  for (const token of tokens) {
-    if (identityTokens.has(token)) score += 1;
-    else if (taskTokens.has(token)) score += 0.55;
-    else if (stackTokens.has(token)) score += 0.45;
-    else if (descriptionTokens.has(token)) score += 0.25;
+  for (const t of tokens) {
+    score += idT.has(t) ? 1 : taskT.has(t) ? 0.55 : stackT.has(t) ? 0.45 : descT.has(t) ? 0.25 : 0;
   }
   return score / tokens.size;
 };
 
+const compatScores: Record<string, number> = { native: 1, packageable: 0.65, convertible: 0.45 };
 const compatibilityScore = (skill: RegistrySkill, targetAgent: string) => {
-  const compatibility = skill.manifest.compatibility?.[targetAgent];
-  if (!compatibility) return skill.manifest.supportedAgents.includes(targetAgent) ? 1 : 0;
-  if (compatibility.level === "native") return 1;
-  if (compatibility.level === "packageable") return 0.65;
-  if (compatibility.level === "convertible") return 0.45;
-  return 0;
+  const c = skill.manifest.compatibility?.[targetAgent];
+  return c ? (compatScores[c.level] ?? 0) : (skill.manifest.supportedAgents.includes(targetAgent) ? 1 : 0);
 };
 
-const verificationFor = (skill: RegistrySkill, hostCapabilities: Set<string>) => {
-  const verification = skill.manifest.verification;
-  if (!verification) return { status: "ready" as const, missingCapabilities: [] };
-  const missingCapabilities = verification.requiredCapabilities.filter(
-    (capability) => !hostCapabilities.has(capability),
-  );
-  return {
-    status: missingCapabilities.length === 0 ? "ready" as const : verification.fallback,
-    missingCapabilities,
-  };
+const verificationFor = (skill: RegistrySkill, hostCaps: Set<string>) => {
+  const v = skill.manifest.verification;
+  if (!v) return { status: "ready" as const, missingCapabilities: [] };
+  const missingCapabilities = v.requiredCapabilities.filter((c) => !hostCaps.has(c));
+  return { status: missingCapabilities.length === 0 ? "ready" as const : v.fallback, missingCapabilities };
 };
 
-const evaluationConfidence = (skill: RegistrySkill) => {
-  switch (skill.manifest.evaluation?.status) {
-    case "curated": return 1;
-    case "task-eval": return 0.7;
-    case "trigger-eval": return 0.25;
-    case "real-project-smoke": return 0.25;
-    default: return 0.25;
-  }
-};
+const evalConf: Record<string, number> = { curated: 1, "task-eval": 0.7 };
+const evalPen: Record<string, number> = { curated: 0, "task-eval": 0.01, "trigger-eval": 0.02, "real-project-smoke": 0.02 };
 
 const effectiveQualityScore = (skill: RegistrySkill) => {
-  const editorialScore = clamp(skill.manifest.qualityScore);
-  const confidence = evaluationConfidence(skill);
-  const confidenceAdjusted = 0.5 + (editorialScore - 0.5) * confidence;
-  const benchmarkScore = skill.manifest.evaluation?.score;
-  if (
-    ["task-eval", "curated"].includes(skill.manifest.evaluation?.status ?? "none") &&
-    benchmarkScore !== undefined
-  ) {
-    return clamp((confidenceAdjusted + benchmarkScore) / 2);
-  }
-  return clamp(confidenceAdjusted);
+  const status = skill.manifest.evaluation?.status ?? "none";
+  const adj = 0.5 + (clamp(skill.manifest.qualityScore) - 0.5) * (evalConf[status] ?? 0.25);
+  const bench = skill.manifest.evaluation?.score;
+  return clamp((status === "task-eval" || status === "curated") && bench !== undefined ? (adj + bench) / 2 : adj);
 };
 
-const evaluationPenalty = (skill: RegistrySkill) => {
-  switch (skill.manifest.evaluation?.status) {
-    case "curated": return 0;
-    case "task-eval": return 0.01;
-    case "trigger-eval": return 0.02;
-    case "real-project-smoke": return 0.02;
-    default: return 0.03;
-  }
-};
-
-const rounded = (value: number) => Number(value.toFixed(3));
-
-export const buildSkillFeatureVector = (
-  input: BuildSkillFeatureVectorInput,
-): SkillFeatureVector => {
-  const hostCapabilities = new Set(
-    [...(input.hostCapabilities ?? [])].map((capability) => capability.toLowerCase()),
-  );
-  const stackMatch = overlapScore(input.fingerprint.tags, input.skill.manifest.stackTags);
+export const buildSkillFeatureVector = (input: BuildSkillFeatureVectorInput): SkillFeatureVector => {
+  const hostCaps = new Set([...(input.hostCapabilities ?? [])].map((c) => c.toLowerCase()));
+  const m = input.skill.manifest;
   return {
     skill: input.skill,
     targetAgent: input.targetAgent,
     lane: input.lane,
     hasUserIntent: Boolean(input.userIntent),
     fingerprintAgentContextPresent: input.fingerprint.agentContext.codexSkills.present,
-    stackMatch,
+    stackMatch: overlapScore(input.fingerprint.tags, m.stackTags),
     userIntentMatch: intentScore(input.skill, input.userIntent),
-    qualityScore: clamp(input.skill.manifest.qualityScore),
+    qualityScore: clamp(m.qualityScore),
     effectiveQualityScore: effectiveQualityScore(input.skill),
-    securityScore: clamp(input.skill.manifest.securityScore),
-    freshnessScore: scoreFreshness(input.skill.manifest.freshness?.lastReviewedAt, input.routingDate),
+    securityScore: clamp(m.securityScore),
+    freshnessScore: scoreFreshness(m.freshness?.lastReviewedAt, input.routingDate),
     compatibilityScore: compatibilityScore(input.skill, input.targetAgent),
-    duplicatePenalty:
-      input.fingerprint.agentContext.codexSkills.present && input.skill.manifest.supportedAgents.includes("codex")
-        ? 0.2
-        : 0,
-    evaluationPenalty: evaluationPenalty(input.skill),
+    duplicatePenalty: input.fingerprint.agentContext.codexSkills.present && m.supportedAgents.includes("codex") ? 0.2 : 0,
+    evaluationPenalty: evalPen[m.evaluation?.status ?? "none"] ?? 0.03,
     laneAdjustment: input.laneAdjustment ?? 0,
     skillAdjustment: input.skillAdjustment ?? 0,
-    verification: verificationFor(input.skill, hostCapabilities),
-    hasEvaluationEvidence: input.skill.manifest.evaluation?.status === "curated",
-    matchedStackTags: input.skill.manifest.stackTags.filter((tag) => input.fingerprint.tags.includes(tag)),
+    verification: verificationFor(input.skill, hostCaps),
+    hasEvaluationEvidence: m.evaluation?.status === "curated",
+    matchedStackTags: m.stackTags.filter((tag) => input.fingerprint.tags.includes(tag)),
   };
 };
 
-export const scoreSkillCandidate = (features: SkillFeatureVector): Recommendation => {
-  const score = scoreSharedFeatures(features);
-
-  const reasons: string[] = [];
-  for (const tag of features.skill.manifest.stackTags) {
-    if (features.matchedStackTags.includes(tag)) reasons.push(`${tag} detected`);
-  }
-  if (features.compatibilityScore === 1) reasons.push(`supports ${features.targetAgent}`);
-  if (features.hasUserIntent && features.userIntentMatch > 0.7) reasons.push("matches user intent");
-  if (features.skillAdjustment > 0) reasons.push("specialized intent boost");
-  if (features.laneAdjustment > 0) {
-    reasons.push(features.hasUserIntent
-      ? `${features.lane} lane matches intent`
-      : `${features.lane} lane matches detected stack`);
-  }
-  if (features.verification.missingCapabilities.length > 0) {
-    reasons.push(`verified completion needs ${features.verification.missingCapabilities.join(", ")}`);
-  }
-  if (!features.hasEvaluationEvidence) reasons.push("evaluation evidence missing; ranking penalty applied");
-  if (features.skill.manifest.riskLevel === "low") reasons.push("low-risk instruction-only skill");
-  if (!features.fingerprintAgentContextPresent) reasons.push("no similar repo-local skill directory detected");
+export const scoreSkillCandidate = (f: SkillFeatureVector): Recommendation => {
+  const score = scoreSharedFeatures(f);
+  const m = f.skill.manifest;
+  const reasons = m.stackTags.filter((t) => f.matchedStackTags.includes(t)).map((t) => `${t} detected`);
+  if (f.compatibilityScore === 1) reasons.push(`supports ${f.targetAgent}`);
+  if (f.hasUserIntent && f.userIntentMatch > 0.7) reasons.push("matches user intent");
+  if (f.skillAdjustment > 0) reasons.push("specialized intent boost");
+  if (f.laneAdjustment > 0) reasons.push(`${f.lane} lane matches ${f.hasUserIntent ? "intent" : "detected stack"}`);
+  if (f.verification.missingCapabilities.length > 0) reasons.push(`verified completion needs ${f.verification.missingCapabilities.join(", ")}`);
+  if (!f.hasEvaluationEvidence) reasons.push("evaluation evidence missing; ranking penalty applied");
+  if (m.riskLevel === "low") reasons.push("low-risk instruction-only skill");
+  if (!f.fingerprintAgentContextPresent) reasons.push("no similar repo-local skill directory detected");
 
   return {
-    skillId: features.skill.manifest.id,
-    displayName: features.skill.manifest.displayName,
-    lane: features.lane,
-    category: features.skill.manifest.routing?.category,
+    skillId: m.id,
+    displayName: m.displayName,
+    lane: f.lane,
+    category: m.routing?.category,
     score: rounded(score),
     scoreBreakdown: {
-      stackMatch: rounded(features.stackMatch),
-      userIntentMatch: rounded(features.userIntentMatch),
-      qualityScore: rounded(features.qualityScore),
-      effectiveQualityScore: rounded(features.effectiveQualityScore),
-      securityScore: rounded(features.securityScore),
-      freshnessScore: rounded(features.freshnessScore),
-      compatibilityScore: rounded(features.compatibilityScore),
-      duplicatePenalty: rounded(features.duplicatePenalty),
-      evaluationPenalty: rounded(features.evaluationPenalty),
-      laneAdjustment: rounded(features.laneAdjustment),
-      skillAdjustment: rounded(features.skillAdjustment),
-      finalScore: rounded(score),
+      stackMatch: rounded(f.stackMatch), userIntentMatch: rounded(f.userIntentMatch),
+      qualityScore: rounded(f.qualityScore), effectiveQualityScore: rounded(f.effectiveQualityScore),
+      securityScore: rounded(f.securityScore), freshnessScore: rounded(f.freshnessScore),
+      compatibilityScore: rounded(f.compatibilityScore), duplicatePenalty: rounded(f.duplicatePenalty),
+      evaluationPenalty: rounded(f.evaluationPenalty), laneAdjustment: rounded(f.laneAdjustment),
+      skillAdjustment: rounded(f.skillAdjustment), finalScore: rounded(score),
     },
-    riskLevel: features.skill.manifest.riskLevel,
-    verification: features.verification,
+    riskLevel: m.riskLevel,
+    verification: f.verification,
     reasons: [
       ...reasons,
-      features.matchedStackTags.length > 0
-        ? `score driven by stack match ${features.stackMatch.toFixed(2)} (${features.matchedStackTags.join(", ")})`
+      f.matchedStackTags.length > 0
+        ? `score driven by stack match ${f.stackMatch.toFixed(2)} (${f.matchedStackTags.join(", ")})`
         : "score driven by baseline quality/security/freshness",
     ].slice(0, 6),
   };
 };
 
 export const orderSkillCandidates = (recommendations: Recommendation[]) =>
-  orderScoredCandidates(
-    recommendations.filter((recommendation) => recommendation.score > 0.25),
-    (recommendation) => recommendation.score,
-    (recommendation) => recommendation.skillId,
-    (recommendation) => recommendation.scoreBreakdown.qualityScore,
-  );
+  orderScoredCandidates(recommendations.filter((r) => r.score > 0.25), (r) => r.score, (r) => r.skillId, (r) => r.scoreBreakdown.qualityScore);

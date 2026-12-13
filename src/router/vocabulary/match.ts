@@ -1,107 +1,42 @@
 import type { EvidenceSignalSource } from "../../domains/types.ts";
-import type {
-  RoutingSignalKind,
-  RoutingVocabularyEntry,
-  RoutingVocabularyLocale,
-} from "./types.ts";
+import type { RoutingSignalKind, RoutingVocabularyEntry, RoutingVocabularyLocale } from "./types.ts";
 import { normalizeRoutingText, type NormalizedText } from "./normalize.ts";
 
 export type OwnedRoutingVocabularyEntry = Omit<RoutingVocabularyEntry, "locale"> & {
-  locales: RoutingVocabularyLocale[];
-  ownerIds: string[];
-  localeMultiplier: number;
-  origin: "explicit" | "baseline";
-  evidenceEligible: boolean;
+  locales: RoutingVocabularyLocale[]; ownerIds: string[]; localeMultiplier: number;
+  origin: "explicit" | "baseline"; evidenceEligible: boolean;
 };
-
-export type CompiledRoutingClaim = {
-  entry: OwnedRoutingVocabularyEntry;
-  normalizedPhrase: string;
-  tokenLength: number;
-  negative: boolean;
-};
-
-export type RoutingTrieNode = {
-  children: ReadonlyMap<string, RoutingTrieNode>;
-  claims: ReadonlyArray<CompiledRoutingClaim>;
-};
-
-export type CompiledRoutingVocabulary = {
-  root: RoutingTrieNode;
-  maxPhraseTokens: number;
-  phraseCount: number;
-};
-
-export type RoutingSuppression = {
-  signalKind: RoutingSignalKind;
-  id: string;
-  start: number;
-  end: number;
-  originalStart: number;
-  originalEnd: number;
-};
-
+export type CompiledRoutingClaim = { entry: OwnedRoutingVocabularyEntry; normalizedPhrase: string; tokenLength: number; negative: boolean };
+export type RoutingTrieNode = { children: ReadonlyMap<string, RoutingTrieNode>; claims: ReadonlyArray<CompiledRoutingClaim> };
+export type CompiledRoutingVocabulary = { root: RoutingTrieNode; maxPhraseTokens: number; phraseCount: number };
+export type RoutingSuppression = { signalKind: RoutingSignalKind; id: string; start: number; end: number; originalStart: number; originalEnd: number };
 export type MatchedRoutingSignal = {
-  kind: RoutingSignalKind;
-  id: string;
-  confidence: number;
-  source: Exclude<EvidenceSignalSource, "fingerprint">;
-  evidenceEligible: boolean;
-  phrase: string;
-  ownerIds: string[];
-  start: number;
-  end: number;
-  originalStart: number;
-  originalEnd: number;
+  kind: RoutingSignalKind; id: string; confidence: number; source: Exclude<EvidenceSignalSource, "fingerprint">;
+  evidenceEligible: boolean; phrase: string; ownerIds: string[];
+  start: number; end: number; originalStart: number; originalEnd: number;
 };
-
-export type RoutingMatchResult = {
-  signals: MatchedRoutingSignal[];
-  suppressions: RoutingSuppression[];
-  protectedBoundaryIndexes: number[];
-  operationCount: number;
-};
+export type RoutingMatchResult = { signals: MatchedRoutingSignal[]; suppressions: RoutingSuppression[]; protectedBoundaryIndexes: number[]; operationCount: number };
 
 type MutableTrieNode = { children: Map<string, MutableTrieNode>; claims: CompiledRoutingClaim[] };
-type Candidate = {
-  claim: CompiledRoutingClaim;
-  tokenStart: number;
-  tokenEnd: number;
-  start: number;
-  end: number;
-  originalStart: number;
-  originalEnd: number;
-};
+type Candidate = { claim: CompiledRoutingClaim; tokenStart: number; tokenEnd: number; start: number; end: number; originalStart: number; originalEnd: number };
 
-const kindPrecedence: RoutingSignalKind[] = [
-  "intent", "artifact", "technology", "quality", "action", "domain", "constraint", "acceptance",
-];
-const tokensForPhrase = (phrase: string) => normalizeRoutingText(phrase).tokens.map(({ value }) => value);
-const entryOrder = (left: CompiledRoutingClaim, right: CompiledRoutingClaim) =>
-  right.tokenLength - left.tokenLength ||
-  right.normalizedPhrase.length - left.normalizedPhrase.length ||
-  (right.entry.priority ?? 50) - (left.entry.priority ?? 50) ||
-  (right.entry.weight ?? 1) - (left.entry.weight ?? 1) ||
-  kindPrecedence.indexOf(left.entry.kind) - kindPrecedence.indexOf(right.entry.kind) ||
-  (left.entry.ownerIds[0] ?? "").localeCompare(right.entry.ownerIds[0] ?? "") ||
-  left.entry.id.localeCompare(right.entry.id);
+const kindPrecedence: RoutingSignalKind[] = ["intent", "artifact", "technology", "quality", "action", "domain", "constraint", "acceptance"];
+const entryOrder = (a: CompiledRoutingClaim, b: CompiledRoutingClaim) =>
+  b.tokenLength - a.tokenLength || b.normalizedPhrase.length - a.normalizedPhrase.length ||
+  (b.entry.priority ?? 50) - (a.entry.priority ?? 50) || (b.entry.weight ?? 1) - (a.entry.weight ?? 1) ||
+  kindPrecedence.indexOf(a.entry.kind) - kindPrecedence.indexOf(b.entry.kind) ||
+  (a.entry.ownerIds[0] ?? "").localeCompare(b.entry.ownerIds[0] ?? "") || a.entry.id.localeCompare(b.entry.id);
 
-export const compileRoutingVocabulary = (
-  entries: OwnedRoutingVocabularyEntry[],
-): CompiledRoutingVocabulary => {
+export const compileRoutingVocabulary = (entries: OwnedRoutingVocabularyEntry[]): CompiledRoutingVocabulary => {
   const root: MutableTrieNode = { children: new Map(), claims: [] };
-  let maxPhraseTokens = 0;
-  let phraseCount = 0;
+  let maxPhraseTokens = 0, phraseCount = 0;
   const insert = (entry: OwnedRoutingVocabularyEntry, phrase: string, negative: boolean) => {
-    const tokens = tokensForPhrase(phrase);
-    if (tokens.length === 0) return;
+    const tokens = normalizeRoutingText(phrase).tokens.map(({ value }) => value);
+    if (!tokens.length) return;
     let node = root;
     for (const token of tokens) {
       let child = node.children.get(token);
-      if (!child) {
-        child = { children: new Map(), claims: [] };
-        node.children.set(token, child);
-      }
+      if (!child) { child = { children: new Map(), claims: [] }; node.children.set(token, child); }
       node = child;
     }
     node.claims.push({ entry, normalizedPhrase: tokens.join(" "), tokenLength: tokens.length, negative });
@@ -109,164 +44,89 @@ export const compileRoutingVocabulary = (
     phraseCount += 1;
   };
   for (const entry of entries) {
-    for (const phrase of entry.phrases) insert(entry, phrase, false);
-    for (const phrase of entry.negativePhrases ?? []) insert(entry, phrase, true);
+    for (const p of entry.phrases) insert(entry, p, false);
+    for (const p of entry.negativePhrases ?? []) insert(entry, p, true);
   }
-  const freeze = (node: MutableTrieNode): RoutingTrieNode => ({
-    children: new Map([...node.children.entries()].sort(([left], [right]) => left.localeCompare(right)).map(([key, child]) => [key, freeze(child)])),
-    claims: [...node.claims].sort(entryOrder),
+  const freeze = (n: MutableTrieNode): RoutingTrieNode => ({
+    children: new Map([...n.children.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([k, c]) => [k, freeze(c)])),
+    claims: [...n.claims].sort(entryOrder),
   });
   return { root: freeze(root), maxPhraseTokens, phraseCount };
 };
 
-const candidateOrder = (left: Candidate, right: Candidate) =>
-  entryOrder(left.claim, right.claim) ||
-  left.start - right.start ||
-  left.end - right.end;
-const overlaps = (left: Candidate, right: Candidate) => left.start < right.end && right.start < left.end;
-const exactSpan = (left: Candidate, right: Candidate) => left.start === right.start && left.end === right.end;
-const hasBoundaryBetween = (text: NormalizedText, tokenEnd: number, tokenStart: number) =>
-  text.boundaries.some(({ tokenIndex }) => tokenIndex >= tokenEnd && tokenIndex <= tokenStart);
+const candidateOrder = (a: Candidate, b: Candidate) => entryOrder(a.claim, b.claim) || a.start - b.start || a.end - b.end;
+const overlaps = (a: Candidate, b: Candidate) => a.start < b.end && b.start < a.end;
 
-const promptSource = (text: NormalizedText, candidate: Candidate): "prompt-exact" | "prompt-normalized" => {
-  const original = text.original.slice(candidate.originalStart, candidate.originalEnd).normalize("NFKC").toLocaleLowerCase("und");
-  return candidate.claim.entry.phrases.some((phrase) => phrase.normalize("NFKC").toLocaleLowerCase("und") === original)
-    ? "prompt-exact"
-    : "prompt-normalized";
-};
-
-export const matchRoutingVocabulary = (input: {
-  text: NormalizedText;
-  vocabulary: CompiledRoutingVocabulary;
-}): RoutingMatchResult => {
+export const matchRoutingVocabulary = ({ text, vocabulary }: { text: NormalizedText; vocabulary: CompiledRoutingVocabulary }): RoutingMatchResult => {
   const candidates: Candidate[] = [];
   let operationCount = 0;
-  for (let tokenStart = 0; tokenStart < input.text.tokens.length; tokenStart += 1) {
-    let node: RoutingTrieNode | undefined = input.vocabulary.root;
-    const maximum = Math.min(input.text.tokens.length, tokenStart + input.vocabulary.maxPhraseTokens);
-    for (let tokenEnd = tokenStart; tokenEnd < maximum; tokenEnd += 1) {
+  for (let start = 0; start < text.tokens.length; start += 1) {
+    let node: RoutingTrieNode | undefined = vocabulary.root;
+    const maxEnd = Math.min(text.tokens.length, start + vocabulary.maxPhraseTokens);
+    for (let end = start; end < maxEnd; end += 1) {
       operationCount += 1;
-      node = node.children.get(input.text.tokens[tokenEnd].value);
+      node = node.children.get(text.tokens[end].value);
       if (!node) break;
+      const first = text.tokens[start], last = text.tokens[end];
       for (const claim of node.claims) {
-        const first = input.text.tokens[tokenStart];
-        const last = input.text.tokens[tokenEnd];
-        candidates.push({
-          claim,
-          tokenStart,
-          tokenEnd: tokenEnd + 1,
-          start: first.normalizedStart,
-          end: last.normalizedEnd,
-          originalStart: first.originalStart,
-          originalEnd: last.originalEnd,
-        });
+        candidates.push({ claim, tokenStart: start, tokenEnd: end + 1, start: first.normalizedStart, end: last.normalizedEnd, originalStart: first.originalStart, originalEnd: last.originalEnd });
       }
     }
   }
 
-  const negatives = candidates.filter(({ claim }) => claim.negative);
-  const positives = candidates.filter(({ claim }) => !claim.negative);
-  const suppressed: Candidate[] = [];
-  const unsuppressed = positives.filter((positive) => {
-    const match = negatives.find((negative) => negative.claim.entry === positive.claim.entry && (
-      overlaps(negative, positive) ||
-      (negative.tokenEnd <= positive.tokenStart && positive.tokenStart - negative.tokenEnd <= 3 &&
-        !hasBoundaryBetween(input.text, negative.tokenEnd, positive.tokenStart))
+  const negatives = candidates.filter(({ claim }) => claim.negative), suppressed: Candidate[] = [];
+  const unsuppressed = candidates.filter((pos) => {
+    if (pos.claim.negative) return false;
+    const hit = negatives.some((neg) => neg.claim.entry === pos.claim.entry && (
+      overlaps(neg, pos) || (neg.tokenEnd <= pos.tokenStart && pos.tokenStart - neg.tokenEnd <= 3 && !text.boundaries.some(({ tokenIndex }) => tokenIndex >= neg.tokenEnd && tokenIndex <= pos.tokenStart))
     ));
-    if (match) suppressed.push(positive);
-    return !match;
+    if (hit) suppressed.push(pos);
+    return !hit;
   });
 
   const selected: Candidate[] = [];
-  for (const candidate of [...unsuppressed].sort(candidateOrder)) {
-    const blocked = selected.some((existing) =>
-      existing.claim.entry.kind === candidate.claim.entry.kind && overlaps(existing, candidate) && !exactSpan(existing, candidate));
-    if (!blocked) selected.push(candidate);
+  for (const c of unsuppressed.sort(candidateOrder)) {
+    if (!selected.some((e) => e.claim.entry.kind === c.claim.entry.kind && overlaps(e, c) && !(e.start === c.start && e.end === c.end))) selected.push(c);
   }
-  selected.sort((left, right) => left.start - right.start || candidateOrder(left, right));
+  selected.sort((a, b) => a.start - b.start || candidateOrder(a, b));
 
   const deduped = new Map<string, MatchedRoutingSignal>();
-  for (const candidate of selected) {
-    const source = promptSource(input.text, candidate);
-    const confidence = Math.min(1, (candidate.claim.entry.weight ?? 1) * candidate.claim.entry.localeMultiplier);
-    const signal: MatchedRoutingSignal = {
-      kind: candidate.claim.entry.kind,
-      id: candidate.claim.entry.id,
-      confidence,
-      source,
-      evidenceEligible: candidate.claim.entry.evidenceEligible,
-      phrase: candidate.claim.normalizedPhrase,
-      ownerIds: [...candidate.claim.entry.ownerIds].sort(),
-      start: candidate.start,
-      end: candidate.end,
-      originalStart: candidate.originalStart,
-      originalEnd: candidate.originalEnd,
-    };
-    const key = `${signal.kind}\0${signal.id}\0${signal.source}\0${signal.start}\0${signal.end}`;
+  for (const c of selected) {
+    const orig = text.original.slice(c.originalStart, c.originalEnd).normalize("NFKC").toLocaleLowerCase("und");
+    const source = c.claim.entry.phrases.some((p) => p.normalize("NFKC").toLocaleLowerCase("und") === orig) ? "prompt-exact" as const : "prompt-normalized" as const;
+    const confidence = Math.min(1, (c.claim.entry.weight ?? 1) * c.claim.entry.localeMultiplier);
+    const key = `${c.claim.entry.kind}\0${c.claim.entry.id}\0${source}\0${c.start}\0${c.end}`;
     const existing = deduped.get(key);
-    if (!existing) deduped.set(key, signal);
-    else {
-      existing.confidence = Math.max(existing.confidence, signal.confidence);
-      existing.ownerIds = [...new Set([...existing.ownerIds, ...signal.ownerIds])].sort();
-      existing.evidenceEligible ||= signal.evidenceEligible;
+    if (!existing) {
+      deduped.set(key, {
+        kind: c.claim.entry.kind, id: c.claim.entry.id, confidence, source, evidenceEligible: c.claim.entry.evidenceEligible,
+        phrase: c.claim.normalizedPhrase, ownerIds: [...c.claim.entry.ownerIds].sort(),
+        start: c.start, end: c.end, originalStart: c.originalStart, originalEnd: c.originalEnd,
+      });
+    } else {
+      existing.confidence = Math.max(existing.confidence, confidence);
+      existing.ownerIds = [...new Set([...existing.ownerIds, ...c.claim.entry.ownerIds])].sort();
+      existing.evidenceEligible ||= c.claim.entry.evidenceEligible;
     }
   }
-  const protectedBoundaryIndexes = input.text.boundaries.flatMap((boundary, index) =>
-    selected.some(({ tokenStart, tokenEnd }) => tokenStart < boundary.tokenIndex && boundary.tokenIndex < tokenEnd) ? [index] : []);
   return {
     signals: [...deduped.values()],
-    suppressions: suppressed.map((candidate) => ({
-      signalKind: candidate.claim.entry.kind,
-      id: candidate.claim.entry.id,
-      start: candidate.start,
-      end: candidate.end,
-      originalStart: candidate.originalStart,
-      originalEnd: candidate.originalEnd,
-    })),
-    protectedBoundaryIndexes,
+    suppressions: suppressed.map((c) => ({ signalKind: c.claim.entry.kind, id: c.claim.entry.id, start: c.start, end: c.end, originalStart: c.originalStart, originalEnd: c.originalEnd })),
+    protectedBoundaryIndexes: text.boundaries.flatMap((b, i) => selected.some(({ tokenStart, tokenEnd }) => tokenStart < b.tokenIndex && b.tokenIndex < tokenEnd) ? [i] : []),
     operationCount,
   };
 };
 
 export const buildCanonicalBaselineEntries = (input: {
-  ownerId: string;
-  claims: Array<{ kind: RoutingSignalKind; id: string }>;
-  domainAliases?: string[];
+  ownerId: string; claims: Array<{ kind: RoutingSignalKind; id: string }>; domainAliases?: string[];
 }): OwnedRoutingVocabularyEntry[] => {
-  const uniquePhrases = (phrases: string[]) => phrases.filter((phrase, index, all) =>
-    all.findIndex((candidate) => normalizeRoutingText(candidate).normalized === normalizeRoutingText(phrase).normalized) === index);
-  const result: OwnedRoutingVocabularyEntry[] = input.claims.map(({ kind, id }) => {
-    const spaced = id.replace(/[-_]+/gu, " ");
-    return {
-      kind,
-      id,
-      phrases: uniquePhrases([id, spaced]),
-      locales: ["mixed"],
-      ownerIds: [input.ownerId],
-      localeMultiplier: 1,
-      origin: "baseline",
-      evidenceEligible: false,
-      weight: 1,
-      priority: 0,
-    };
+  const uniquePhrases = (phrases: string[]) => phrases.filter((p, i, all) => all.findIndex((c) => normalizeRoutingText(c).normalized === normalizeRoutingText(p).normalized) === i);
+  const make = (kind: RoutingSignalKind, id: string, raw: string[]): OwnedRoutingVocabularyEntry => ({
+    kind, id, phrases: uniquePhrases(raw), locales: ["mixed"], ownerIds: [input.ownerId],
+    localeMultiplier: 1, origin: "baseline", evidenceEligible: false, weight: 1, priority: 0,
   });
-  if (input.domainAliases?.length) {
-    const domain = input.claims.find(({ kind }) => kind === "domain");
-    if (domain) result.push({
-      kind: "domain",
-      id: domain.id,
-      phrases: uniquePhrases(input.domainAliases.flatMap((alias) => {
-        const spaced = alias.replace(/[-_]+/gu, " ");
-        return [alias, spaced];
-      })),
-      locales: ["mixed"],
-      ownerIds: [input.ownerId],
-      localeMultiplier: 1,
-      origin: "baseline",
-      evidenceEligible: false,
-      weight: 1,
-      priority: 0,
-    });
-  }
+  const result = input.claims.map(({ kind, id }) => make(kind, id, [id, id.replace(/[-_]+/gu, " ")]));
+  const domain = input.domainAliases?.length ? input.claims.find(({ kind }) => kind === "domain") : undefined;
+  if (domain) result.push(make("domain", domain.id, input.domainAliases!.flatMap((a) => [a, a.replace(/[-_]+/gu, " ")])));
   return result;
 };

@@ -4,14 +4,17 @@ import { assertValidatorIdSyntax } from "./validator-registry.ts";
 import type { ApplicabilityContext, ApplicabilityPredicate, ExecutionContractV2 } from "./types.ts";
 
 const canonicalId = /^[a-z0-9][a-z0-9._-]+\/(?:step|rule|gate)\/[a-z0-9][a-z0-9._-]*$/;
-const safePath = (value: string) => value.length > 0 && !path.isAbsolute(value) && !value.replace(/\\/g, "/").split("/").includes("..");
-const record = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
-const ownKeys = (value: Record<string, unknown>, allowed: string[], label: string) => {
-  const unknown = Object.keys(value).find((key) => !allowed.includes(key));
+const signalCols = new Set(["projectTypes", "languages", "frameworks", "styling", "testing", "infrastructure"]);
+const stepTypes = new Set(["collect", "validate", "implement", "critic", "verify", "repair", "report"]);
+const schemaTargets = new Set(["input", "output", "critic-report"]);
+const safePath = (v: string) => v.length > 0 && !path.isAbsolute(v) && !v.replace(/\\/g, "/").split("/").includes("..");
+const record = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const ownKeys = (v: Record<string, unknown>, allowed: string[], label: string) => {
+  const unknown = Object.keys(v).find((k) => !allowed.includes(k));
   if (unknown) throw new Error(`${label} contains unknown property ${unknown}.`);
 };
-const nonEmpty: (value: unknown, label: string) => asserts value is string = (value, label) => {
-  if (typeof value !== "string" || value.trim() === "") throw new Error(`${label} must be a non-empty string.`);
+const nonEmpty: (v: unknown, label: string) => asserts v is string = (v, label) => {
+  if (typeof v !== "string" || !v.trim()) throw new Error(`${label} must be a non-empty string.`);
 };
 
 const validatePredicate: (value: unknown, label?: string) => asserts value is ApplicabilityPredicate = (value, label = "applicability") => {
@@ -22,7 +25,7 @@ const validatePredicate: (value: unknown, label?: string) => asserts value is Ap
     case "any":
       ownKeys(value, ["op", "conditions"], label);
       if (!Array.isArray(value.conditions) || value.conditions.length === 0) throw new Error(`${label}.conditions must be non-empty.`);
-      value.conditions.forEach((child, index) => validatePredicate(child, `${label}.conditions[${index}]`));
+      value.conditions.forEach((child, i) => validatePredicate(child, `${label}.conditions[${i}]`));
       return;
     case "not":
       ownKeys(value, ["op", "condition"], label);
@@ -32,129 +35,101 @@ const validatePredicate: (value: unknown, label?: string) => asserts value is Ap
       ownKeys(value, ["op", "value"], label);
       nonEmpty(value.value, `${label}.value`);
       return;
-    case "signal": {
+    case "signal":
       ownKeys(value, ["op", "collection", "name", "minConfidence"], label);
-      const collections = new Set(["projectTypes", "languages", "frameworks", "styling", "testing", "infrastructure"]);
-      if (typeof value.collection !== "string" || !collections.has(value.collection)) throw new Error(`${label}.collection is invalid.`);
+      if (typeof value.collection !== "string" || !signalCols.has(value.collection)) throw new Error(`${label}.collection is invalid.`);
       nonEmpty(value.name, `${label}.name`);
-      if (value.minConfidence !== undefined && (typeof value.minConfidence !== "number" || value.minConfidence < 0 || value.minConfidence > 1)) {
-        throw new Error(`${label}.minConfidence must be between 0 and 1.`);
-      }
+      if (value.minConfidence !== undefined && (typeof value.minConfidence !== "number" || value.minConfidence < 0 || value.minConfidence > 1)) throw new Error(`${label}.minConfidence must be between 0 and 1.`);
       return;
-    }
     case "input":
       ownKeys(value, ["op", "path", "present", "equals"], label);
       nonEmpty(value.path, `${label}.path`);
       if (value.present === undefined && value.equals === undefined) throw new Error(`${label} input predicate needs present or equals.`);
       return;
-    default:
-      throw new Error(`${label}.op is not allowlisted.`);
+    default: throw new Error(`${label}.op is not allowlisted.`);
   }
 };
 
 export const assertValidExecutionContract: (input: unknown) => asserts input is ExecutionContractV2 = (input) => {
   if (!record(input)) throw new Error("Execution contract must be an object.");
-  const required = ["schemaVersion", "skillId", "contractVersion", "inputSchema", "outputSchema", "mustRead", "applicability", "prerequisites", "steps", "rules", "gates", "maxRepairIterations"];
-  ownKeys(input, required, "execution contract");
-  for (const key of required) if (!Object.hasOwn(input, key)) throw new Error(`Execution contract is missing ${key}.`);
+  const req = ["schemaVersion", "skillId", "contractVersion", "inputSchema", "outputSchema", "mustRead", "applicability", "prerequisites", "steps", "rules", "gates", "maxRepairIterations"];
+  ownKeys(input, req, "execution contract");
+  for (const k of req) if (!Object.hasOwn(input, k)) throw new Error(`Execution contract is missing ${k}.`);
   if (input.schemaVersion !== "2.0") throw new Error("Execution contract schemaVersion must be 2.0.");
-  for (const key of ["skillId", "contractVersion", "inputSchema", "outputSchema"] as const) nonEmpty(input[key], key);
+  for (const k of ["skillId", "contractVersion", "inputSchema", "outputSchema"] as const) nonEmpty(input[k], k);
   if (!safePath(input.inputSchema as string) || !safePath(input.outputSchema as string)) throw new Error("Execution contract schema paths must be safe relative paths.");
-  if (!Array.isArray(input.mustRead) || input.mustRead.length === 0 || !input.mustRead.every((entry) => typeof entry === "string" && safePath(entry))) {
-    throw new Error("Execution contract mustRead must contain safe relative paths.");
-  }
+  if (!Array.isArray(input.mustRead) || input.mustRead.length === 0 || !input.mustRead.every((e) => typeof e === "string" && safePath(e))) throw new Error("Execution contract mustRead must contain safe relative paths.");
   if (new Set(input.mustRead).size !== input.mustRead.length || !input.mustRead.includes("SKILL.md")) throw new Error("Execution contract mustRead must uniquely include SKILL.md.");
   validatePredicate(input.applicability);
-  if (!Array.isArray(input.prerequisites) || !Array.isArray(input.steps) || input.steps.length === 0 || !Array.isArray(input.rules) || !Array.isArray(input.gates)) {
-    throw new Error("Execution contract arrays are incomplete.");
-  }
-  const prefix = input.skillId as string;
-  const ruleIds = new Set<string>();
-  for (const [index, raw] of input.rules.entries()) {
-    if (!record(raw)) throw new Error(`rules[${index}] must be an object.`);
-    ownKeys(raw, ["id", "description"], `rules[${index}]`);
-    nonEmpty(raw.id, `rules[${index}].id`);
-    nonEmpty(raw.description, `rules[${index}].description`);
-    if (!canonicalId.test(raw.id) || !raw.id.startsWith(`${prefix}/rule/`)) throw new Error(`Rule id ${raw.id} is not canonical.`);
-    if (ruleIds.has(raw.id)) throw new Error(`Duplicate rule id ${raw.id}.`);
-    ruleIds.add(raw.id);
-  }
-  const validateRuleRefs = (values: unknown, label: string) => {
-    if (!Array.isArray(values) || !values.every((entry) => typeof entry === "string")) throw new Error(`${label} must be an array of rule ids.`);
-    const unknown = values.find((id) => !ruleIds.has(id));
+  if (!Array.isArray(input.prerequisites) || !Array.isArray(input.steps) || input.steps.length === 0 || !Array.isArray(input.rules) || !Array.isArray(input.gates)) throw new Error("Execution contract arrays are incomplete.");
+
+  const prefix = input.skillId as string, ruleIds = new Set<string>(), stepIds = new Set<string>(), gateIds = new Set<string>();
+  const claimId = (set: Set<string>, id: string, kind: "rule" | "step" | "gate", label: string) => {
+    if (!canonicalId.test(id) || !id.startsWith(`${prefix}/${kind}/`)) throw new Error(`${label} id ${id} is not canonical.`);
+    if (kind === "gate" && isReservedStrictSystemGateId(id)) throw new Error(`Gate id ${id} is reserved for a runtime system gate.`);
+    if (set.has(id)) throw new Error(`Duplicate ${kind} id ${id}.`);
+    set.add(id);
+  };
+  const checkRuleRefs = (vals: unknown, label: string) => {
+    if (!Array.isArray(vals) || !vals.every((e) => typeof e === "string")) throw new Error(`${label} must be an array of rule ids.`);
+    const unknown = vals.find((id) => !ruleIds.has(id));
     if (unknown) throw new Error(`${label} references unknown rule ${unknown}.`);
   };
-  const stepIds = new Set<string>();
-  for (const [index, raw] of input.steps.entries()) {
-    if (!record(raw)) throw new Error(`steps[${index}] must be an object.`);
-    ownKeys(raw, ["id", "type", "requiredEvidenceKinds", "ruleIds", "repairable"], `steps[${index}]`);
-    nonEmpty(raw.id, `steps[${index}].id`);
-    if (!canonicalId.test(raw.id) || !raw.id.startsWith(`${prefix}/step/`)) throw new Error(`Step id ${raw.id} is not canonical.`);
-    if (stepIds.has(raw.id)) throw new Error(`Duplicate step id ${raw.id}.`);
-    stepIds.add(raw.id);
-    if (!["collect", "validate", "implement", "critic", "verify", "repair", "report"].includes(raw.type as string)) throw new Error(`steps[${index}].type is invalid.`);
-    if (!Array.isArray(raw.requiredEvidenceKinds) || !raw.requiredEvidenceKinds.every((kind) => typeof kind === "string" && kind.length > 0)) throw new Error(`steps[${index}].requiredEvidenceKinds is invalid.`);
-    validateRuleRefs(raw.ruleIds, `steps[${index}].ruleIds`);
+  for (const [i, raw] of input.rules.entries()) {
+    if (!record(raw)) throw new Error(`rules[${i}] must be an object.`);
+    ownKeys(raw, ["id", "description"], `rules[${i}]`);
+    nonEmpty(raw.id, `rules[${i}].id`); nonEmpty(raw.description, `rules[${i}].description`);
+    claimId(ruleIds, raw.id, "rule", "Rule");
   }
-  const gateIds = new Set<string>();
-  for (const [index, raw] of input.gates.entries()) {
-    if (!record(raw) || !record(raw.evaluator)) throw new Error(`gates[${index}] is invalid.`);
-    ownKeys(raw, ["id", "level", "evaluator", "ruleIds"], `gates[${index}]`);
-    nonEmpty(raw.id, `gates[${index}].id`);
-    if (!canonicalId.test(raw.id) || !raw.id.startsWith(`${prefix}/gate/`)) throw new Error(`Gate id ${raw.id} is not canonical.`);
-    if (isReservedStrictSystemGateId(raw.id)) throw new Error(`Gate id ${raw.id} is reserved for a runtime system gate.`);
-    if (gateIds.has(raw.id)) throw new Error(`Duplicate gate id ${raw.id}.`);
-    gateIds.add(raw.id);
-    if (raw.level !== "hard" && raw.level !== "advisory") throw new Error(`gates[${index}].level is invalid.`);
-    validateRuleRefs(raw.ruleIds, `gates[${index}].ruleIds`);
-    const evaluator = raw.evaluator;
-    if (evaluator.type === "evidence-present") {
-      ownKeys(evaluator, ["type", "evidenceKind"], `gates[${index}].evaluator`);
-      nonEmpty(evaluator.evidenceKind, `gates[${index}].evaluator.evidenceKind`);
-    } else if (evaluator.type === "schema-valid") {
-      ownKeys(evaluator, ["type", "schema"], `gates[${index}].evaluator`);
-      if (!["input", "output", "critic-report"].includes(evaluator.schema as string)) throw new Error(`gates[${index}].evaluator.schema is invalid.`);
-    } else if (evaluator.type === "validator") {
-      ownKeys(evaluator, ["type", "validatorId"], `gates[${index}].evaluator`);
-      assertValidatorIdSyntax(evaluator.validatorId, `gates[${index}].evaluator.validatorId`);
-    } else {
-      throw new Error(`gates[${index}].evaluator.type is not allowlisted.`);
-    }
+  for (const [i, raw] of input.steps.entries()) {
+    if (!record(raw)) throw new Error(`steps[${i}] must be an object.`);
+    ownKeys(raw, ["id", "type", "requiredEvidenceKinds", "ruleIds", "repairable"], `steps[${i}]`);
+    nonEmpty(raw.id, `steps[${i}].id`);
+    claimId(stepIds, raw.id, "step", "Step");
+    if (!stepTypes.has(raw.type as string)) throw new Error(`steps[${i}].type is invalid.`);
+    if (!Array.isArray(raw.requiredEvidenceKinds) || !raw.requiredEvidenceKinds.every((k) => typeof k === "string" && k.length > 0)) throw new Error(`steps[${i}].requiredEvidenceKinds is invalid.`);
+    checkRuleRefs(raw.ruleIds, `steps[${i}].ruleIds`);
   }
-  for (const [index, raw] of input.prerequisites.entries()) {
-    if (!record(raw)) throw new Error(`prerequisites[${index}] must be an object.`);
+  for (const [i, raw] of input.gates.entries()) {
+    if (!record(raw) || !record(raw.evaluator)) throw new Error(`gates[${i}] is invalid.`);
+    ownKeys(raw, ["id", "level", "evaluator", "ruleIds"], `gates[${i}]`);
+    nonEmpty(raw.id, `gates[${i}].id`);
+    claimId(gateIds, raw.id, "gate", "Gate");
+    if (raw.level !== "hard" && raw.level !== "advisory") throw new Error(`gates[${i}].level is invalid.`);
+    checkRuleRefs(raw.ruleIds, `gates[${i}].ruleIds`);
+    const ev = raw.evaluator;
+    if (ev.type === "evidence-present") { ownKeys(ev, ["type", "evidenceKind"], `gates[${i}].evaluator`); nonEmpty(ev.evidenceKind, `gates[${i}].evaluator.evidenceKind`); }
+    else if (ev.type === "schema-valid") { ownKeys(ev, ["type", "schema"], `gates[${i}].evaluator`); if (!schemaTargets.has(ev.schema as string)) throw new Error(`gates[${i}].evaluator.schema is invalid.`); }
+    else if (ev.type === "validator") { ownKeys(ev, ["type", "validatorId"], `gates[${i}].evaluator`); assertValidatorIdSyntax(ev.validatorId, `gates[${i}].evaluator.validatorId`); }
+    else throw new Error(`gates[${i}].evaluator.type is not allowlisted.`);
+  }
+  for (const [i, raw] of input.prerequisites.entries()) {
+    if (!record(raw)) throw new Error(`prerequisites[${i}] must be an object.`);
     if (raw.kind === "capability") {
-      ownKeys(raw, ["id", "kind", "capability", "requiredStatus"], `prerequisites[${index}]`);
-      nonEmpty(raw.id, `prerequisites[${index}].id`);
-      nonEmpty(raw.capability, `prerequisites[${index}].capability`);
-      if (raw.requiredStatus !== "ready") throw new Error(`prerequisites[${index}].requiredStatus must be ready.`);
+      ownKeys(raw, ["id", "kind", "capability", "requiredStatus"], `prerequisites[${i}]`);
+      nonEmpty(raw.id, `prerequisites[${i}].id`); nonEmpty(raw.capability, `prerequisites[${i}].capability`);
+      if (raw.requiredStatus !== "ready") throw new Error(`prerequisites[${i}].requiredStatus must be ready.`);
     } else if (raw.kind === "input") {
-      ownKeys(raw, ["id", "kind", "path"], `prerequisites[${index}]`);
-      nonEmpty(raw.id, `prerequisites[${index}].id`);
-      nonEmpty(raw.path, `prerequisites[${index}].path`);
-    } else throw new Error(`prerequisites[${index}].kind is invalid.`);
+      ownKeys(raw, ["id", "kind", "path"], `prerequisites[${i}]`);
+      nonEmpty(raw.id, `prerequisites[${i}].id`); nonEmpty(raw.path, `prerequisites[${i}].path`);
+    } else throw new Error(`prerequisites[${i}].kind is invalid.`);
   }
-  if (!Number.isInteger(input.maxRepairIterations) || (input.maxRepairIterations as number) < 1 || (input.maxRepairIterations as number) > 5) {
-    throw new Error("maxRepairIterations must be an integer from 1 to 5.");
-  }
+  if (!Number.isInteger(input.maxRepairIterations) || (input.maxRepairIterations as number) < 1 || (input.maxRepairIterations as number) > 5) throw new Error("maxRepairIterations must be an integer from 1 to 5.");
 };
-
-const inputValue = (input: Record<string, unknown>, inputPath: string): unknown => inputPath.split(".").reduce<unknown>((value, key) => record(value) ? value[key] : undefined, input);
 
 export const evaluateApplicability = (predicate: ApplicabilityPredicate, context: ApplicabilityContext): boolean => {
   switch (predicate.op) {
-    case "all": return predicate.conditions.every((child) => evaluateApplicability(child, context));
-    case "any": return predicate.conditions.some((child) => evaluateApplicability(child, context));
+    case "all": return predicate.conditions.every((c) => evaluateApplicability(c, context));
+    case "any": return predicate.conditions.some((c) => evaluateApplicability(c, context));
     case "not": return !evaluateApplicability(predicate.condition, context);
     case "tag": return context.fingerprint.tags.includes(predicate.value);
     case "signal": {
-      const collection = context.fingerprint[predicate.collection] as Array<{ name?: string; type?: string; confidence: number }>;
-      return collection.some((signal) => (signal.name ?? signal.type) === predicate.name && signal.confidence >= (predicate.minConfidence ?? 0));
+      const col = context.fingerprint[predicate.collection] as Array<{ name?: string; type?: string; confidence: number }>;
+      return col.some((s) => (s.name ?? s.type) === predicate.name && s.confidence >= (predicate.minConfidence ?? 0));
     }
     case "input": {
-      const value = inputValue(context.input, predicate.path);
-      if (predicate.equals !== undefined && value !== predicate.equals) return false;
-      return predicate.present === undefined || predicate.present === (value !== undefined && value !== null);
+      const val = predicate.path.split(".").reduce<unknown>((v, k) => (record(v) ? v[k] : undefined), context.input);
+      return (predicate.equals === undefined || val === predicate.equals) && (predicate.present === undefined || predicate.present === (val !== undefined && val !== null));
     }
   }
 };

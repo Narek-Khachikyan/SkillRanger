@@ -1,48 +1,24 @@
-export const designRuleFamilies = [
-  "typography", "layout", "responsive", "color", "state", "signature-move",
-] as const;
-
+export const designRuleFamilies = ["typography", "layout", "responsive", "color", "state", "signature-move"] as const;
 export type DesignRuleFamily = (typeof designRuleFamilies)[number];
 
-// These identifiers are the compatibility boundary for the bundled 0.6.0 corpus.
-// A new identifier is an explicit corpus change, not an incidental loader extension.
 export const designRuleIds = [
-  "typography.role-contrast",
-  "typography.editorial-product",
-  "typography.dense-workspace",
-  "layout.action-evidence",
-  "layout.list-detail",
-  "layout.commerce-comparison",
-  "responsive.recompose-not-stack",
-  "responsive.list-detail-drill-in",
-  "responsive.mobile-thumb-zone",
-  "color.semantic-roles",
-  "color.commerce-trust",
-  "color.operational-status",
-  "state.complete-primary-flow",
-  "state.recovery-first",
-  "state.optimistic-offline",
-  "signature.product-data-grammar",
-  "signature.conversion-proof",
-  "signature.repeated-action-feedback",
+  "typography.role-contrast", "typography.editorial-product", "typography.dense-workspace",
+  "layout.action-evidence", "layout.list-detail", "layout.commerce-comparison",
+  "responsive.recompose-not-stack", "responsive.list-detail-drill-in", "responsive.mobile-thumb-zone",
+  "color.semantic-roles", "color.commerce-trust", "color.operational-status",
+  "state.complete-primary-flow", "state.recovery-first", "state.optimistic-offline",
+  "signature.product-data-grammar", "signature.conversion-proof", "signature.repeated-action-feedback",
 ] as const;
-
 export type DesignRuleId = (typeof designRuleIds)[number];
 
-export type DesignRuleNormativeBaseline = {
-  readonly version: string;
-  readonly digest: string;
+export type DesignRuleNormativeBaseline = { readonly version: string; readonly digest: string };
+
+const freezeBaselines = <T extends Record<string, DesignRuleNormativeBaseline>>(b: T) => {
+  Object.values(b).forEach(Object.freeze);
+  return Object.freeze(b);
 };
 
-// The baseline is intentionally separate from rule prose and provenance. Updating a
-// normative field therefore requires both a semantic version bump and an explicit
-// compatibility-baseline update.
-const freezeNormativeBaselines = <T extends Record<string, DesignRuleNormativeBaseline>>(baselines: T) => {
-  for (const baseline of Object.values(baselines)) Object.freeze(baseline);
-  return Object.freeze(baselines);
-};
-
-export const designRuleNormativeBaselines = freezeNormativeBaselines({
+export const designRuleNormativeBaselines = freezeBaselines({
   "typography.role-contrast": { version: "1.0.0", digest: "51718aa0721a77697c52bd8115ff873e90ca0e379b68b42b66bd02e30859a0bc" },
   "typography.editorial-product": { version: "1.0.0", digest: "1b3b793d4876339579561553e5f20069871ef3a9e174a19512f087bfbb16d4db" },
   "typography.dense-workspace": { version: "1.0.0", digest: "916a16d665db20383e513444dbfc82074b26e9248a205a36be3a7e689b186883" },
@@ -63,30 +39,18 @@ export const designRuleNormativeBaselines = freezeNormativeBaselines({
   "signature.repeated-action-feedback": { version: "1.0.0", digest: "fb4b7d59b236ff25c1f28e10fffe252f409b0f538de5e3cd04d6d65007ce0445" },
 } as const) satisfies Readonly<Record<DesignRuleId, DesignRuleNormativeBaseline>>;
 
-export const designRuleEvidenceStatuses = [
-  "observed", "inferred", "assumed", "unknown",
-] as const;
-
+export const designRuleEvidenceStatuses = ["observed", "inferred", "assumed", "unknown"] as const;
 export type DesignRuleEvidenceStatus = (typeof designRuleEvidenceStatuses)[number];
 
 export type DesignRuleProvenance = {
-  /** A source URL or a stable SkillRanger source identifier. */
   source: string;
-  /** The page, route, or document state when it is known. */
   page?: string;
-  /** The public UI state when it is known. */
   state?: string;
-  /** Stable product identity used to distinguish cross-product recurrence from two extractors of one product. */
   productId?: string;
-  /** The date a curator reviewed the normalized observation. */
   reviewedAt?: string;
-  /** The date the source observation was captured, when it is known. */
   capturedAt?: string;
-  /** The reproducible way the source observation was obtained. */
   extractionMethod: string;
-  /** The source format/schema retained for audit, never imported as the rule contract. */
   extractionSchema: string;
-  /** The epistemic status of the observation before normalization. */
   evidenceStatus: DesignRuleEvidenceStatus;
 };
 
@@ -108,12 +72,5 @@ export type DesignRule = {
   provenance: DesignRuleProvenance[];
 };
 
-export type DesignRuleIndex = {
-  schemaVersion: "1.0";
-  files: Record<DesignRuleFamily, string>;
-};
-
-export type DesignRuleLibrary = {
-  index: DesignRuleIndex;
-  rules: DesignRule[];
-};
+export type DesignRuleIndex = { schemaVersion: "1.0"; files: Record<DesignRuleFamily, string> };
+export type DesignRuleLibrary = { index: DesignRuleIndex; rules: DesignRule[] };

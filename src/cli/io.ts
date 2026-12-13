@@ -6,14 +6,11 @@ export const readJson = async <T>(file: string): Promise<T> =>
 
 export const isContained = (root: string, candidate: string) => {
   const relative = path.relative(path.resolve(root), path.resolve(candidate));
-  return relative === ""
-    || (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
+  return relative === "" || (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
 };
 
-/** Resolve an existing path, or the first existing ancestor plus its missing tail. */
 export const canonicalPath = async (target: string): Promise<string> => {
-  const resolved = path.resolve(target);
-  let cursor = resolved;
+  let cursor = path.resolve(target);
   const suffix: string[] = [];
   while (!(await lstat(cursor).catch(() => undefined))) {
     const parent = path.dirname(cursor);
@@ -21,6 +18,5 @@ export const canonicalPath = async (target: string): Promise<string> => {
     suffix.unshift(path.basename(cursor));
     cursor = parent;
   }
-  const canonicalParent = await realpath(cursor).catch(() => cursor);
-  return path.join(canonicalParent, ...suffix);
+  return path.join(await realpath(cursor).catch(() => cursor), ...suffix);
 };

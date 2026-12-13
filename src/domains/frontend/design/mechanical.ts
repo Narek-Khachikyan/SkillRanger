@@ -29,34 +29,12 @@ export const defaultMechanicalCheckPolicy = {
 } as const satisfies MechanicalCheckPolicy;
 
 const severityRank = { critical: 0, high: 1, medium: 2, low: 3 } as const;
-export const sortUiCheckResults = (checks: UiCheckResult[]) => checks.sort((left, right) =>
-  severityRank[left.severity] - severityRank[right.severity]
-  || left.code.localeCompare(right.code)
-  || left.locator.localeCompare(right.locator));
+export const sortUiCheckResults = (checks: UiCheckResult[]) => checks.sort((a, b) =>
+  severityRank[a.severity] - severityRank[b.severity] || a.code.localeCompare(b.code) || a.locator.localeCompare(b.locator));
 
-const mechanicalCheck = (input: {
-  code: UiCheckResult["code"];
-  viewport: number;
-  state: string;
-  locator: string;
-  measured: string;
-  expected: string;
-  screenshotPath: string;
-  remediation: string;
-  severity?: UiCheckResult["severity"];
-  gate?: UiCheckResult["gate"];
-}): UiCheckResult => ({
-  code: input.code,
-  severity: input.severity ?? "medium",
-  gate: input.gate ?? "soft",
-  viewport: input.viewport,
-  state: input.state,
-  locator: input.locator,
-  measured: input.measured,
-  expected: input.expected,
-  evidence: [input.screenshotPath, input.locator],
-  remediation: input.remediation,
-});
+const cubicBezierPattern = /cubic-bezier\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\)/g;
+const hasOvershootTiming = (tf: string) =>
+  [...tf.matchAll(cubicBezierPattern)].some((m) => Number(m[2]) < 0 || Number(m[2]) > 1 || Number(m[4]) < 0 || Number(m[4]) > 1);
 
 export const evaluateMechanicalSnapshot = (input: {
   snapshot: MechanicalSnapshot;
@@ -67,72 +45,54 @@ export const evaluateMechanicalSnapshot = (input: {
 }): UiCheckResult[] => {
   const { snapshot, policy, viewport, state, screenshotPath } = input;
   const checks: UiCheckResult[] = [];
-  for (const context of snapshot.spacingContexts) {
-    const values = [...new Set(context.valuesPx)];
-    if (values.length > policy.maxSpacingValuesPerContext || values.some((value) => !policy.spacingScalePx.includes(value))) {
-      checks.push(mechanicalCheck({ code: "inconsistent-spacing", viewport, state, locator: context.locators.join(", ") || context.id, measured: values.join(", "), expected: `at most ${policy.maxSpacingValuesPerContext} values from the spacing scale`, screenshotPath, remediation: "Use a consistent spacing role from the approved scale within this context." }));
+  const push = (code: UiCheckResult["code"], locator: string, measured: string, expected: string, remediation: string, severity: UiCheckResult["severity"] = "medium", gate: UiCheckResult["gate"] = "soft") =>
+    checks.push({ code, severity, gate, viewport, state, locator, measured, expected, evidence: [screenshotPath, locator], remediation });
+
+  for (const ctx of snapshot.spacingContexts) {
+    const vals = [...new Set(ctx.valuesPx)];
+    if (vals.length > policy.maxSpacingValuesPerContext || vals.some((v) => !policy.spacingScalePx.includes(v))) {
+      push("inconsistent-spacing", ctx.locators.join(", ") || ctx.id, vals.join(", "), `at most ${policy.maxSpacingValuesPerContext} values from the spacing scale`, "Use a consistent spacing role from the approved scale within this context.");
     }
   }
-  for (const color of snapshot.colors) {
-    if (!color.role && color.occurrences <= policy.maxRolelessColorOccurrences + 1) {
-      checks.push(mechanicalCheck({ code: "random-color", viewport, state, locator: color.locator, measured: `${color.value} (${color.occurrences} occurrence)`, expected: "a named color role or repeated intentional use", screenshotPath, remediation: "Map this color to a semantic role or remove the one-off value." }));
+  for (const c of snapshot.colors) {
+    if (!c.role && c.occurrences <= policy.maxRolelessColorOccurrences + 1) {
+      push("random-color", c.locator, `${c.value} (${c.occurrences} occurrence)`, "a named color role or repeated intentional use", "Map this color to a semantic role or remove the one-off value.");
     }
   }
   const radii = snapshot.radii.filter(({ isPillOrCircle }) => !isPillOrCircle);
-  const radiusValues = [...new Set(radii.map(({ valuePx }) => valuePx))];
-  if (radiusValues.length > policy.maxRadiusValues) {
-    checks.push(mechanicalCheck({ code: "excessive-radii", viewport, state, locator: radii.map(({ locator }) => locator).join(", "), measured: radiusValues.join(", "), expected: `at most ${policy.maxRadiusValues} non-pill radius values`, screenshotPath, remediation: "Consolidate non-pill corners onto a small radius scale." }));
-  }
+  const radiusVals = [...new Set(radii.map(({ valuePx }) => valuePx))];
+  if (radiusVals.length > policy.maxRadiusValues) push("excessive-radii", radii.map(({ locator }) => locator).join(", "), radiusVals.join(", "), `at most ${policy.maxRadiusValues} non-pill radius values`, "Consolidate non-pill corners onto a small radius scale.");
+
   const shadows = snapshot.shadows.filter(({ isNone }) => !isNone);
-  const shadowValues = [...new Set(shadows.map(({ value }) => value))];
-  if (shadowValues.length > policy.maxShadowValues) {
-    checks.push(mechanicalCheck({ code: "excessive-shadows", viewport, state, locator: shadows.map(({ locator }) => locator).join(", "), measured: `${shadowValues.length} distinct shadows`, expected: `at most ${policy.maxShadowValues} non-none shadow values`, screenshotPath, remediation: "Consolidate shadows onto intentional elevation roles." }));
-  }
+  const shadowVals = [...new Set(shadows.map(({ value }) => value))];
+  if (shadowVals.length > policy.maxShadowValues) push("excessive-shadows", shadows.map(({ locator }) => locator).join(", "), `${shadowVals.length} distinct shadows`, `at most ${policy.maxShadowValues} non-none shadow values`, "Consolidate shadows onto intentional elevation roles.");
+
   for (const card of snapshot.cards) {
     if (card.semanticRole === "generic" && (card.depth > 1 || card.repeatedCount >= 4)) {
-      checks.push(mechanicalCheck({ code: "generic-card-repetition", viewport, state, locator: card.locator, measured: `depth ${card.depth}, repeated ${card.repeatedCount}`, expected: "generic cards are not nested and repeat fewer than four times", screenshotPath, remediation: "Replace repetitive generic cards with a product-specific grouping or list pattern." }));
+      push("generic-card-repetition", card.locator, `depth ${card.depth}, repeated ${card.repeatedCount}`, "generic cards are not nested and repeat fewer than four times", "Replace repetitive generic cards with a product-specific grouping or list pattern.");
     }
   }
-  const headings = (["h1", "h2", "h3"] as const)
-    .map((role) => snapshot.typography.find((entry) => entry.role === role))
-    .filter((entry): entry is MechanicalSnapshot["typography"][number] => Boolean(entry));
-  for (let index = 0; index < headings.length - 1; index += 1) {
-    const larger = headings[index];
-    const smaller = headings[index + 1];
-    const ratio = smaller.fontSizePx === 0 ? Number.POSITIVE_INFINITY : larger.fontSizePx / smaller.fontSizePx;
-    if (ratio < policy.minHeadingScaleRatio) {
-      checks.push(mechanicalCheck({ code: "weak-typography-hierarchy", viewport, state, locator: `${larger.locator}, ${smaller.locator}`, measured: `ratio ${ratio.toFixed(2)}`, expected: `adjacent heading size ratio at least ${policy.minHeadingScaleRatio}`, screenshotPath, remediation: "Increase the visual distinction between adjacent heading roles." }));
+  const headings = (["h1", "h2", "h3"] as const).map((r) => snapshot.typography.find((e) => e.role === r)).filter((e): e is MechanicalSnapshot["typography"][number] => Boolean(e));
+  for (let i = 0; i < headings.length - 1; i += 1) {
+    const ratio = headings[i + 1].fontSizePx === 0 ? Number.POSITIVE_INFINITY : headings[i].fontSizePx / headings[i + 1].fontSizePx;
+    if (ratio < policy.minHeadingScaleRatio) push("weak-typography-hierarchy", `${headings[i].locator}, ${headings[i + 1].locator}`, `ratio ${ratio.toFixed(2)}`, `adjacent heading size ratio at least ${policy.minHeadingScaleRatio}`, "Increase the visual distinction between adjacent heading roles.");
+  }
+  for (const b of snapshot.textBlocks) {
+    if (b.measureCh > policy.maxTextMeasureCh) push("text-measure", b.locator, `${b.measureCh}ch`, `at most ${policy.maxTextMeasureCh}ch`, "Constrain the text block measure for readable scanning.");
+  }
+  for (const t of snapshot.touchTargets) {
+    if (t.interactive && (t.widthPx < policy.minTouchTargetPx || t.heightPx < policy.minTouchTargetPx)) {
+      push("touch-target", t.locator, `${t.widthPx}x${t.heightPx}px`, `at least ${policy.minTouchTargetPx}x${policy.minTouchTargetPx}px`, "Increase the interactive hit area without obscuring adjacent controls.", "high", "hard");
     }
   }
-  for (const block of snapshot.textBlocks) {
-    if (block.measureCh > policy.maxTextMeasureCh) {
-      checks.push(mechanicalCheck({ code: "text-measure", viewport, state, locator: block.locator, measured: `${block.measureCh}ch`, expected: `at most ${policy.maxTextMeasureCh}ch`, screenshotPath, remediation: "Constrain the text block measure for readable scanning." }));
+  for (const m of snapshot.motion) {
+    const props = m.transitionProperty.split(/[\s,]+/).filter(Boolean);
+    if (props.includes("all") || props.length > policy.maxTransitionPropertiesPerElement) {
+      push("transition-all", m.locator, props.length > policy.maxTransitionPropertiesPerElement ? `${props.length} transitioned properties` : m.transitionProperty, `a bounded, explicitly listed transition-property set of at most ${policy.maxTransitionPropertiesPerElement} properties, without the all keyword or an engine-expanded all list`, "List the specific properties that animate instead of transitioning everything.", "medium", "hard");
     }
-  }
-  for (const target of snapshot.touchTargets) {
-    if (target.interactive && (target.widthPx < policy.minTouchTargetPx || target.heightPx < policy.minTouchTargetPx)) {
-      checks.push(mechanicalCheck({ code: "touch-target", viewport, state, locator: target.locator, measured: `${target.widthPx}x${target.heightPx}px`, expected: `at least ${policy.minTouchTargetPx}x${policy.minTouchTargetPx}px`, screenshotPath, remediation: "Increase the interactive hit area without obscuring adjacent controls.", severity: "high", gate: "hard" }));
-    }
-  }
-  for (const motion of snapshot.motion) {
-    const properties = motion.transitionProperty.split(/[\s,]+/).filter((entry) => entry.length > 0);
-    if (properties.includes("all") || properties.length > policy.maxTransitionPropertiesPerElement) {
-      checks.push(mechanicalCheck({ code: "transition-all", viewport, state, locator: motion.locator, measured: properties.length > policy.maxTransitionPropertiesPerElement ? `${properties.length} transitioned properties` : motion.transitionProperty, expected: `a bounded, explicitly listed transition-property set of at most ${policy.maxTransitionPropertiesPerElement} properties, without the all keyword or an engine-expanded all list`, screenshotPath, remediation: "List the specific properties that animate instead of transitioning everything.", gate: "hard" }));
-    }
-    if (hasOvershootTiming(motion.transitionTimingFunction)) {
-      checks.push(mechanicalCheck({ code: "bouncy-easing", viewport, state, locator: motion.locator, measured: motion.transitionTimingFunction, expected: "a timing function whose cubic-bezier control points stay inside [0, 1]", screenshotPath, remediation: "Replace the bouncy or overshoot easing with a timing function whose control points stay within [0, 1].", gate: "hard" }));
+    if (hasOvershootTiming(m.transitionTimingFunction)) {
+      push("bouncy-easing", m.locator, m.transitionTimingFunction, "a timing function whose cubic-bezier control points stay inside [0, 1]", "Replace the bouncy or overshoot easing with a timing function whose control points stay within [0, 1].", "medium", "hard");
     }
   }
   return sortUiCheckResults(checks);
-};
-
-const cubicBezierPattern = /cubic-bezier\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\)/g;
-
-const hasOvershootTiming = (timingFunction: string): boolean => {
-  for (const match of timingFunction.matchAll(cubicBezierPattern)) {
-    const y1 = Number(match[2]);
-    const y2 = Number(match[4]);
-    if (y1 < 0 || y1 > 1 || y2 < 0 || y2 > 1) return true;
-  }
-  return false;
 };

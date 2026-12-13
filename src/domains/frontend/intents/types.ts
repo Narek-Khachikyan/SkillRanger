@@ -1,17 +1,9 @@
 export type FrontendLocale = "en" | "ru" | "mixed" | "unknown";
 
 export type CanonicalFrontendIntent =
-  | "accessibility-review"
-  | "audit"
-  | "design-system"
-  | "design-to-code"
-  | "interaction-polish"
-  | "motion-audit"
-  | "motion-design"
-  | "performance-review"
-  | "tailwind-ui-polish"
-  | "ux-critique"
-  | "visual-design-polish";
+  | "accessibility-review" | "audit" | "design-system" | "design-to-code" | "interaction-polish"
+  | "motion-audit" | "motion-design" | "performance-review" | "tailwind-ui-polish"
+  | "ux-critique" | "visual-design-polish";
 
 export type FrontendControlIntent = "require-skill-lifecycle";
 

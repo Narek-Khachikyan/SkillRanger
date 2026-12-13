@@ -19,7 +19,7 @@ test("router config uses deterministic defaults when the project file is absent"
   assert.deepEqual(second.config, defaultRouterConfig);
   assert.equal(first.source, "defaults");
   assert.equal(first.digest, second.digest);
-  assert.match(first.digest, /^sha256:[a-f0-9]{64}$/);
+  assert.equal(first.digest, "sha256:99353144a663dbd90043a6df0509164fafd690f890195de604752638ed212d64");
 });
 
 test("router config digest is independent of JSON formatting and property order", async () => {

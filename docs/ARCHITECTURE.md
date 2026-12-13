@@ -616,17 +616,15 @@ Further reading: [`SECURITY.md`](SECURITY.md).
 
 ## 14. Tests
 
-80 files under `tests/`, run by `node --test tests/*.test.ts` with `node:assert/strict`. No Vitest,
-no Jest, no transpile step. The repository does not label test levels; in practice they fall into:
+40 suites under `tests/`, run by `node --test tests/*.test.ts` with `node:assert/strict` (no Vitest,
+no Jest, no transpile step). Representative suites:
 
 | Level | Examples |
 | :--- | :--- |
-| Unit / pure logic | `router.{trigger,matching,segmentation,analyzer,resolver,composer,evidence,…}.test.ts`, `scanner`, `recommender`, `audit`, `lockfile`, `registry.validation`, `run-lock` |
-| Integration (in-process, tmpdir FS) | `mcp.test.ts`, `router.integration.test.ts`, `skill-run.test.ts`, `strict-{run,start,store,contract}.test.ts`, `installer.codex.test.ts` |
-| Subprocess E2E | `cli.*.test.ts`, `router.e2e.test.ts`, `strict-pilots-e2e.test.ts`, `mcp.protocol.test.ts` (raw JSON-RPC over stdio), `package-publication.test.ts` |
-| Contract | `shared-contracts`, `skill-content-contracts`, `design-skill-contracts`, `strict-contract`, `router.contracts` |
-| Eval harness | `frontend-eval.test.ts`, `frontend-visual-benchmark.test.ts`, `frontend-capability-calibration.test.ts` |
-| Hardening regression | `hardening-stage1`, `hardening-stages2-4`, `hardening-stages5-6`, `hardening-stage7` |
+| Unit / core | `scanner`, `audit`, `lockfile`, `run-lock`, `persisted-run`, `router.config`, `router.store`, `backend-validators` |
+| Integration | `mcp.test.ts`, `router.integration.test.ts`, `router.entry.test.ts`, `strict-{start,contract,compatibility}.test.ts`, `installer.codex.test.ts`, `frontend-design-runtime.test.ts` |
+| Subprocess E2E | `cli.*.test.ts`, `router.e2e.test.ts`, `strict-pilots-e2e.test.ts`, `mcp.protocol.test.ts`, `package-publication.test.ts` |
+| Contract & eval | `shared-contracts`, `strict-contract`, `router.contracts`, `router.model-assisted-eval`, `backend-eval` |
 
 Two separate fixture trees: `fixtures/` holds real project fixtures, and `tests/fixtures/` holds
 router case corpora plus `router-packs/` — 12 synthetic domain packs that are data-only and never
