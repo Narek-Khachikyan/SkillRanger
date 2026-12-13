@@ -11,7 +11,7 @@ const waitForStdoutLine = (child: ReturnType<typeof spawn>) => new Promise<strin
 
   const cleanup = () => {
     clearTimeout(timeout);
-    child.stdout.off("data", onData);
+    child.stdout?.off("data", onData);
     child.off("error", onError);
     child.off("exit", onExit);
   };
@@ -31,6 +31,10 @@ const waitForStdoutLine = (child: ReturnType<typeof spawn>) => new Promise<strin
     reject(new Error(`MCP process exited before responding: code ${code ?? "null"}, signal ${signal ?? "null"}.`));
   };
 
+  if (!child.stdout) {
+    reject(new Error("MCP child process has no stdout pipe."));
+    return;
+  }
   child.stdout.on("data", onData);
   child.once("error", onError);
   child.once("exit", onExit);

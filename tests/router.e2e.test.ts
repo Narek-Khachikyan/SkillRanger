@@ -52,7 +52,6 @@ const runFiles = async (root: string) => {
   return { runtime, router };
 };
 const prepared = (result: PrepareTaskResult) => {
-  assert.equal(result.status, "prepared");
   if (result.status !== "prepared") throw new Error(`Expected prepared, received ${result.status}`);
   return result;
 };
@@ -450,7 +449,7 @@ test("clarification continuation creates both records only after a valid answer"
     capabilities: [{ id: "terminal", source: "host-reported" as const }],
   };
   const initial = await prepareTask(input);
-  assert.equal(initial.status, "clarification_required", JSON.stringify(initial.routing.domains));
+  assert.equal(initial.status, "clarification_required", JSON.stringify("routing" in initial ? initial.routing.domains : initial));
   assert.deepEqual(await runFiles(root), { runtime: [], router: [] });
   if (initial.status !== "clarification_required") return;
   const question = initial.clarification.questions[0];

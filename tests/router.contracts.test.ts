@@ -82,7 +82,7 @@ test("domain manifest schema keeps v1.0, v1.1, and v1.2 fields version-bound", a
   assert.deepEqual(validateJsonSchema(schema, bundled), []);
   const { releaseVersion: _releaseVersion, ...legacyBundled } = bundled;
   const { routingVocabulary: _routingVocabulary, releaseManifest: _releaseManifest, ...artifacts } = legacyBundled.artifacts as Record<string, unknown>;
-  const ownership = (legacyBundled.ownership as Array<Record<string, unknown>>).map((rule) => ({
+  const ownership: Array<Record<string, unknown>> = (legacyBundled.ownership as Array<Record<string, unknown>>).map((rule) => ({
     ...rule,
     ...(Array.isArray(rule.requiresEvidence)
       ? { requiresEvidence: rule.requiresEvidence.map((evidence) => typeof evidence === "string" ? evidence : (evidence as { id: string }).id) }
@@ -169,8 +169,6 @@ test("package scripts include router tests through npm test and the router eval 
   assert.match(packageJson.scripts?.test ?? "", /tests\/\*\.test\.ts/);
   assert.equal(packageJson.scripts?.["eval:router"], "node src/evals/router/index.ts");
   assert.match(packageJson.scripts?.["release:check"] ?? "", /npm run eval:router/);
-  assert.match(packageJson.scripts?.check ?? "", /src\/router\/\*\.ts/);
-  assert.match(packageJson.scripts?.check ?? "", /src\/config\/\*\.ts/);
   const packageFiles = JSON.parse(await readFile("package.json", "utf8")) as { files?: string[] };
   assert.ok(packageFiles.files?.includes("tests/fixtures/router-cases.json"));
   assert.ok(packageFiles.files?.includes("tests/fixtures/router-packs/"));

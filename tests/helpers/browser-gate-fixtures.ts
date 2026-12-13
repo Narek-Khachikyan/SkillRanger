@@ -91,7 +91,9 @@ export const browserGateResult = (
     verificationInput,
     gateId,
   };
-  return evaluator(context);
+  const result = evaluator(context);
+  assert.ok(!(result instanceof Promise), "frontend/browser-hard-gates evaluator must return synchronously");
+  return result;
 };
 
 export const browserResultsFor = (

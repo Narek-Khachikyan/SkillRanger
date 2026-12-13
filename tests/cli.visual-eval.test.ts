@@ -127,7 +127,7 @@ test("eval:visual runs, prepares, and aggregates runner-produced operational evi
   const publicPackage = path.join(root, "public", "package.json"); const privateMapping = path.join(root, "private", "mapping.json");
   await cli(["--prepare-review", "--plan-file", plan, "--results", results, "--public-review-output", publicPackage, "--private-mapping-output", privateMapping, "--json"]);
   const publicValue = JSON.parse(await readFile(publicPackage, "utf8")); const mappingValue = JSON.parse(await readFile(privateMapping, "utf8"));
-  const mappingByPair = new Map(mappingValue.pairs.map((pair: any) => [pair.pairId, pair]));
+  const mappingByPair = new Map<string, any>(mappingValue.pairs.map((pair: any) => [pair.pairId, pair]));
   const scores = Object.fromEntries(publicValue.criteria.map((criterion: string) => [criterion, 4]));
   const review = { schemaVersion: "1.0", benchmarkVersion: publicValue.benchmarkVersion, reviewPackageDigest: publicValue.reviewPackageDigest, reviewerId: "human-e2e", reviewerType: "human", judgments: publicValue.pairs.map((pair: any) => ({ pairId: pair.pairId, scoresA: scores, scoresB: scores, preference: mappingByPair.get(pair.pairId).A.arm === "with-skillranger" ? "A" : "B", catastrophicA: false, catastrophicB: false, notes: [] })) };
   assert.equal(mappingByPair.size, 48);
