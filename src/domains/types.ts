@@ -1,6 +1,6 @@
 import type { ProjectFingerprint, Recommendation, RegistrySkill, SkillLane } from "../types.ts";
 import type { SkillRunPolicyDecision } from "../runtime/skill-run/types.ts";
-import type { Result } from "../runtime/strict/core-validators.ts";
+import type { GateEvaluator } from "../runtime/strict/core-validators.ts";
 import type { EvidenceArtifact, VerifiedRunDirection, VerificationReportV2 } from "../runtime/strict/types.ts";
 
 export type DomainCapability =
@@ -152,7 +152,7 @@ export type DomainValidatorProjection = {
   diversificationCount?: number;
 };
 
-export type DomainValidatorEvaluator = (projection: DomainValidatorProjection) => Result;
+export type DomainValidatorEvaluator = GateEvaluator<DomainValidatorProjection>;
 
 export type DomainPack = {
   manifest: DomainPackManifest;

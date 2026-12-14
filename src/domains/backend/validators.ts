@@ -1,5 +1,5 @@
 import type { DomainValidatorProjection, DomainValidatorEvaluator } from "../types.ts";
-import type { Result } from "../../runtime/strict/core-validators.ts";
+import { withoutVerifiedRuns, type Result } from "../../runtime/strict/core-validators.ts";
 import { isRecord } from "../routing-helpers.ts";
 
 const tryParseJson = (v: unknown): unknown => {
@@ -234,7 +234,7 @@ export const evaluateSecretAudit = (projection: DomainValidatorProjection): Resu
 };
 
 export const backendValidatorEvaluators: Readonly<Record<string, DomainValidatorEvaluator>> = {
-  "backend/contract-test": evaluateContractTest,
-  "backend/migration-safety": evaluateMigrationSafety,
-  "backend/secret-audit": evaluateSecretAudit,
+  "backend/contract-test": withoutVerifiedRuns(evaluateContractTest),
+  "backend/migration-safety": withoutVerifiedRuns(evaluateMigrationSafety),
+  "backend/secret-audit": withoutVerifiedRuns(evaluateSecretAudit),
 };

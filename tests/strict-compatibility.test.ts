@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { mkdir, mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rename, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -16,16 +16,17 @@ import {
   type SkillRunV2,
 } from "../src/runtime/strict/index.ts";
 import { deriveStrictCertificationProjection } from "../src/runtime/strict/certification.ts";
+import { serializeDiversificationMessage } from "../src/domains/frontend/design/identity-fingerprint.ts";
 import { findSkill } from "../src/registry/index.ts";
 
 const fixturesRoot = "tests/fixtures/strict-runs";
 const sha256 = (value: string) => `sha256:${createHash("sha256").update(value, "utf8").digest("hex")}`;
 
-const loadFixture = async (name: string): Promise<{ root: string; run: SkillRunV2 }> => {
+const loadFixture = async (name: string, projectRoot?: string): Promise<{ root: string; run: SkillRunV2 }> => {
   const fixtureDir = path.join(fixturesRoot, name);
   const run = JSON.parse(await readFile(path.join(fixtureDir, "run.json"), "utf8")) as SkillRunV2;
   assertValidStrictSkillRun(run);
-  const root = await mkdtemp(path.join(os.tmpdir(), `strict-fixture-${name}-`));
+  const root = projectRoot ?? await mkdtemp(path.join(os.tmpdir(), `strict-fixture-${name}-`));
   await mkdir(path.join(root, ".skillranger", "runs"), { recursive: true });
   const blobs = await readdir(path.join(fixtureDir, "artifacts"));
   for (const blob of blobs) {
@@ -40,6 +41,63 @@ const loadFixture = async (name: string): Promise<{ root: string; run: SkillRunV
 
 const contractsFixture = "contracts-v1.1-visual-tailwind";
 const fixtureNames = ["pre-refactor-visual-tailwind", "pre-refactor-performance", contractsFixture];
+
+test("strict verification and finalization skip unrelated run history", async (t) => {
+  const { root, run } = await loadFixture("pre-refactor-performance");
+  const ledger = run.skillLedgers[0];
+  const expected = ledger.verificationReports.at(-1)!;
+  ledger.state = "verifying";
+  delete ledger.outcome;
+  ledger.verificationReports = [];
+  const store = new StrictSkillRunStore(root);
+  const history = t.mock.method(store, "listVerifiedRuns");
+  await store.create(run);
+  const verified = await store.verifySkill(run.runId, ledger.skillId);
+  const report = verified.skillLedgers[0].verificationReports.at(-1)!;
+  assert.deepEqual(report.gateResults, expected.gateResults);
+  assert.deepEqual(report.evidenceIds, expected.evidenceIds);
+  assert.equal((await store.finalizeRun(run.runId)).state, "verified");
+  assert.equal(history.mock.callCount(), 0);
+});
+
+test("visual verification and finalization recheck the prior certified direction recorded before repair", async () => {
+  const { root, run } = await loadFixture(contractsFixture);
+  const { run: prior } = await loadFixture("pre-refactor-visual-tailwind", root);
+  const store = new StrictSkillRunStore(root);
+
+  // The older fixture predates structured directions. Give its direction evidence a distinct identity.
+  const direction = prior.artifacts.find(({ kind }) => kind === "design-direction")!;
+  const bytes = JSON.stringify({ macrostructure: "editorial-spread" });
+  direction.sha256 = sha256(bytes);
+  direction.size = Buffer.byteLength(bytes);
+  direction.path = path.posix.join(path.posix.dirname(direction.path), direction.sha256.slice("sha256:".length));
+  await writeFile(path.join(root, direction.path), bytes);
+  await store.create(prior);
+  assert.equal((await store.finalizeRun(prior.runId)).state, "verified");
+
+  const ledger = run.skillLedgers.find(({ skillId }) => skillId === "frontend.visual-design-polish")!;
+  const gateId = `${ledger.skillId}/gate/identity-diversification`;
+  const snapshot = { runIds: [prior.runId], directionDigests: [direction.sha256] };
+  const expected = serializeDiversificationMessage({ passed: true, snapshot, sameFingerprintRunIds: [] });
+  // Resume the fixture just before its repair is verified, with this prior run in its first report.
+  ledger.verificationReports.pop();
+  ledger.verificationReports[0].gateResults.find((gate) => gate.gateId === gateId)!.message = expected;
+  ledger.state = "verifying";
+  delete ledger.outcome;
+  await store.create(run);
+
+  const checked = await store.verifySkill(run.runId, ledger.skillId);
+  const report = checked.skillLedgers.find(({ skillId }) => skillId === ledger.skillId)!.verificationReports.at(-1)!;
+  assert.equal(report.gateResults.find((gate) => gate.gateId === gateId)?.message, expected);
+  assert.equal(report.hardPassed, true);
+
+  const priorPath = path.join(root, ".skillranger", "runs", `${prior.runId}.json`);
+  await rename(priorPath, `${priorPath}.unavailable`);
+  await assert.rejects(store.finalizeRun(run.runId), (error: unknown) =>
+    error instanceof StrictSkillRunError && error.code === "run-integrity" && error.message.includes(ledger.skillId));
+  await rename(`${priorPath}.unavailable`, priorPath);
+  assert.equal((await store.finalizeRun(run.runId)).state, "verified");
+});
 
 for (const name of fixtureNames) {
   test(`persisted run ${name} loads, verifies, and finalizes without migration`, async () => {

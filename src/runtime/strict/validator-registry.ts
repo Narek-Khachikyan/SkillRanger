@@ -46,6 +46,12 @@ export class TrustedValidatorRegistry {
   has = (id: string) => this.declared.has(id);
   ownerOf = (id: string) => parseValidatorId(id)?.owner;
   resolveValidator = (id: string) => (this.declared.has(id) ? this.evaluators[id] : undefined);
+  needsVerifiedRuns(contract: ExecutionContractV2): boolean {
+    return referencedValidatorIds(contract).some((id) => {
+      const evaluator = this.resolveValidator(id);
+      return evaluator !== undefined && evaluator.needsVerifiedRuns !== false;
+    });
+  }
   domainIds = () => [...new Set([...this.declared].map((id) => parseValidatorId(id)!.owner))].sort();
   get size(): number { return this.declared.size; }
 }

@@ -12,7 +12,14 @@ export type ValidatorEvaluationContext = {
   output?: unknown; verificationInput?: unknown; sourceReview?: unknown; criticReport?: CriticReportV2;
   direction?: unknown; verifiedRuns?: readonly VerifiedRunDirection[]; diversificationCount?: number; gateId?: string;
 };
-export type ValidatorEvaluator = (context: ValidatorEvaluationContext) => Result | Promise<Result>;
+export type GateEvaluator<Context, Output = Result> = ((context: Context) => Output) & {
+  /** Unannotated evaluators receive the full verified-run projection. */
+  readonly needsVerifiedRuns?: boolean;
+};
+export type ValidatorEvaluator = GateEvaluator<ValidatorEvaluationContext, Result | Promise<Result>>;
+
+export const withoutVerifiedRuns = <Context, Output>(evaluate: (context: Context) => Output) =>
+  Object.assign((context: Context) => evaluate(context), { needsVerifiedRuns: false });
 
 const digest = (b: Uint8Array) => `sha256:${createHash("sha256").update(b).digest("hex")}`;
 const integrityFailure: Result = { passed: false, message: "Staged artifact digest, size, path, or file type changed." };
@@ -33,7 +40,7 @@ export const canonicalCriticArtifact = (ledger: SkillLedger, artifacts: Evidence
 };
 
 export const coreValidatorEvaluators: Readonly<Record<string, ValidatorEvaluator>> = {
-  "core/artifact-integrity": async (ctx) => {
+  "core/artifact-integrity": withoutVerifiedRuns(async (ctx) => {
     const canonicalRoot = await realpath(ctx.projectRoot).catch(() => undefined);
     if (!canonicalRoot) return integrityFailure;
     for (const a of ctx.artifacts) {
@@ -44,11 +51,11 @@ export const coreValidatorEvaluators: Readonly<Record<string, ValidatorEvaluator
       } catch { return integrityFailure; }
     }
     return { passed: true };
-  },
-  "core/critic-independence": (ctx) => {
+  }),
+  "core/critic-independence": withoutVerifiedRuns((ctx) => {
     try { assertValidCriticReportV2(ctx.criticReport, ctx.ledger.contract); return { passed: true, message: criticIndependenceMsg }; }
     catch (e) { return { passed: false, message: (e as Error).message }; }
-  },
+  }),
 };
 export const coreValidatorIds: readonly string[] = Object.keys(coreValidatorEvaluators);
 

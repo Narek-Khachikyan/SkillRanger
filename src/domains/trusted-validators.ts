@@ -1,5 +1,5 @@
 import { getDomainPack, listDomainPacks, parseValidatorId, resolveDomainPackForSkill } from "./registry.ts";
-import { coreValidatorEvaluators, coreValidatorIds, type ValidatorEvaluator } from "../runtime/strict/core-validators.ts";
+import { coreValidatorEvaluators, coreValidatorIds, type ValidatorEvaluationContext, type ValidatorEvaluator } from "../runtime/strict/core-validators.ts";
 import { referencedValidatorIds, TrustedValidatorRegistry, type TrustedValidatorRegistryResolver } from "../runtime/strict/validator-registry.ts";
 import { StrictSkillRunError, type ExecutionContractV2, type SkillLedger, type SkillRunV2, type StrictSkillSelection } from "../runtime/strict/types.ts";
 import type { DomainValidatorEvaluator, DomainValidatorProjection } from "./types.ts";
@@ -7,7 +7,7 @@ import type { DomainValidatorEvaluator, DomainValidatorProjection } from "./type
 const coreValidatorIdSet = new Set<string>(coreValidatorIds);
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
-const adaptDomainEvaluator = (validatorId: string, evaluator: DomainValidatorEvaluator): ValidatorEvaluator => (ctx) => {
+const adaptDomainEvaluator = (validatorId: string, evaluator: DomainValidatorEvaluator): ValidatorEvaluator => Object.assign((ctx: ValidatorEvaluationContext) => {
   if (ctx.gateId === undefined) return { passed: false, message: `Validator ${validatorId} requires a gate id to evaluate.` };
   const projection: DomainValidatorProjection = {
     gateId: ctx.gateId, validatorId, skillId: ctx.ledger.skillId, artifacts: ctx.artifacts,
@@ -21,7 +21,7 @@ const adaptDomainEvaluator = (validatorId: string, evaluator: DomainValidatorEva
     ...(ctx.ledger.verificationReports.length === 0 ? {} : { verificationReports: ctx.ledger.verificationReports }),
   };
   return evaluator(projection);
-};
+}, { needsVerifiedRuns: evaluator.needsVerifiedRuns });
 
 export const buildTrustedValidatorRegistry = (ledgers: readonly Pick<SkillLedger, "skillId">[]): TrustedValidatorRegistry => {
   const domains = new Set<string>();

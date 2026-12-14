@@ -13,7 +13,7 @@ import {
 } from "./design/identity-fingerprint.ts";
 import type { DomainValidatorEvaluator, DomainValidatorProjection } from "../types.ts";
 import type { EvidenceArtifact } from "../../runtime/strict/types.ts";
-import type { Result } from "../../runtime/strict/core-validators.ts";
+import { withoutVerifiedRuns, type Result } from "../../runtime/strict/core-validators.ts";
 import { canonicalizeJson } from "../../runtime/skill-run/validation.ts";
 import { evaluateTailwindSource, gateSlug } from "./source-validator.ts";
 
@@ -150,8 +150,8 @@ export const evaluateIdentityDiversification = (projection: DomainValidatorProje
 };
 
 export const frontendValidatorEvaluators: Readonly<Record<string, DomainValidatorEvaluator>> = {
-  "frontend/performance-claims": evaluatePerformanceClaims,
-  "frontend/browser-hard-gates": evaluateBrowserHardGates,
-  "frontend/tailwind-source": evaluateTailwindSource,
+  "frontend/performance-claims": withoutVerifiedRuns(evaluatePerformanceClaims),
+  "frontend/browser-hard-gates": withoutVerifiedRuns(evaluateBrowserHardGates),
+  "frontend/tailwind-source": withoutVerifiedRuns(evaluateTailwindSource),
   "frontend/identity-diversification": evaluateIdentityDiversification,
 };

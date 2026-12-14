@@ -114,8 +114,9 @@ export const verifySkill = (
 ) => store.update(runId, async (run) => {
   const ledger = run.skillLedgers.find((c) => c.skillId === skillId);
   if (!ledger) throw new StrictSkillRunError("run-integrity", `Unknown selected skill ${skillId}.`);
-  const verifiedRuns = await store.listVerifiedRuns();
-  return verifyStrictSkill(run, skillId, await deriveStrictValidatorResults(store.projectRoot, run, ledger, undefined, trustedValidatorRegistry(run), { verifiedRuns }));
+  const registry = trustedValidatorRegistry(run);
+  const verifiedRuns = registry.needsVerifiedRuns(ledger.contract) ? await store.listVerifiedRuns() : undefined;
+  return verifyStrictSkill(run, skillId, await deriveStrictValidatorResults(store.projectRoot, run, ledger, undefined, registry, { verifiedRuns }));
 });
 
 export async function finalizeRun(
@@ -125,9 +126,11 @@ export async function finalizeRun(
   try {
     const current = await store.readUnlocked(runId);
     if (current.state === "verified") return current;
-    const registry = trustedValidatorRegistry(current), verifiedRuns = await store.listVerifiedRuns();
-    for (const ledger of current.skillLedgers) {
-      if (ledger.outcome !== "used") continue;
+    const registry = trustedValidatorRegistry(current);
+    const usedLedgers = current.skillLedgers.filter((ledger) => ledger.outcome === "used");
+    const verifiedRuns = usedLedgers.some((ledger) => registry.needsVerifiedRuns(ledger.contract))
+      ? await store.listVerifiedRuns() : undefined;
+    for (const ledger of usedLedgers) {
       const derivation = await deriveStrictValidatorResults(store.projectRoot, current, ledger, undefined, registry, { verifiedRuns });
       if (!derivation.artifactIntegrity.passed) {
         throw new StrictSkillRunError("artifact-integrity", derivation.artifactIntegrity.message ?? "Strict evidence integrity failed during finalization.");

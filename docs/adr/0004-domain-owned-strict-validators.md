@@ -20,6 +20,7 @@ Strict runtime must keep generic evidence and integrity evaluation in Core, whil
 
 - Frontend-specific derivation moves behind the domain-pack seam; strict Core no longer contains a frontend validator allowlist or implementation dispatch.
 - `StrictSkillRunStore` resolves a fresh immutable registry from persisted selected ledgers during both skill verification and finalization; it does not retain a prepare-time registry.
+- Verification reads prior certified directions once per operation when any evaluated gate needs them. Registering an evaluator with `withoutVerifiedRuns` lets the store skip that read when every evaluated validator can work from the current run. Unannotated evaluators receive the full history.
 - Multi-domain runs expose only validators owned by their selected skill ledgers; `core/*` is available to all ledgers.
 - Existing persisted runs remain loadable without a new registry-digest field. Existing validator semantics are protected by persisted-run fixtures and regression tests.
 - Tests split by ownership: Core tests cover registry, contract ownership, missing results, repair, and finalization; domain tests cover evidence meaning and validator derivation.
